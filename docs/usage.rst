@@ -21,7 +21,7 @@ Fetch a boulder
 
 This writes two files to ``data/raw/``:
 
-- ``<id>.jpg``: the full-resolution photo of the wall;
+- ``<id>.jpg`` or ``<id>.webp``: the full-resolution photo of the wall;
 - ``<id>.json``: the boulder's metadata and grade (see
   :class:`climbing.arkose_scrapper.Boulder`).
 
