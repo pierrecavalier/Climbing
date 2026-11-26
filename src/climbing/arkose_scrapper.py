@@ -217,7 +217,7 @@ class Boulder:
     number: int | None
     """Boulder number shown in the app (``boulderNum``). E.g. ``13``."""
 
-    level: int
+    level: int | None
     """Difficulty level, as a number (``label``).
 
     Ranges from 3 (easiest) to 8 (hardest). This is the main part
@@ -232,7 +232,7 @@ class Boulder:
     ``"?"`` if the gym does not know the number. E.g. ``"violet"``.
     """
 
-    sub_grade: str
+    sub_grade: str | None
     """Sub-grade within the level, from ``"1"`` (easy) to ``"5"`` (hard) (``grade``).
 
     Stored as text by Arkose. E.g. ``"3"``, i.e. "violet 3/5".

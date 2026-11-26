@@ -20,6 +20,11 @@ uv run python -m climbing.pull
 Stores every open boulder of every Arkose bouldering gym in `data/climbing.db`
 (SQLite). Photos are not downloaded, only their URLs.
 
+## Example notebooks
+
+`examples/query_database.ipynb`: SQL query examples on the database. Open it in
+VS Code (kernel: `.venv`). Outputs are stripped automatically on commit (nbstripout git filter; after a fresh clone run `uv run nbstripout --install` once).
+
 ## Fetch a single boulder
 
 ```sh

@@ -523,7 +523,8 @@ def column_comments(schema: str = SCHEMA) -> dict[tuple[str, str], str]:
     {('t', 'a'): 'first line two'}
     """
     comments: dict[tuple[str, str], str] = {}
-    table = last = None
+    table = ""
+    last: tuple[str, str] | None = None
     for line in schema.splitlines():
         if m := re.match(r"\s*CREATE TABLE IF NOT EXISTS (\w+)", line):
             table, last = m.group(1), None

@@ -55,6 +55,23 @@ the confirmed grade with the setter's initial grade:
 Setters are pseudonyms (see :mod:`climbing.db`): keep per-setter results
 private.
 
+Example notebooks
+-----------------
+
+The ``examples/`` folder holds Jupyter notebooks. ``query_database.ipynb``
+walks through SQL queries on the database, from counting boulders to JSON
+fields, history and pseudonymous setters. Open it in VS Code and pick the
+``.venv`` kernel, or run:
+
+.. code-block:: sh
+
+   uv run --with jupyterlab jupyter lab examples/
+
+Outputs contain Arkose data, so they are **stripped automatically on commit**
+by `nbstripout <https://github.com/kynan/nbstripout>`_ (a git filter): you keep
+them in your working copy, git only stores the clean notebook. After a fresh
+clone, enable the filter once with ``uv run nbstripout --install``.
+
 Fetch a single boulder
 ----------------------
 
