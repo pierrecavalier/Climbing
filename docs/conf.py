@@ -8,6 +8,7 @@ Full list of options: https://www.sphinx-doc.org/en/master/usage/configuration.h
 """
 
 from importlib.metadata import version as package_version
+from pathlib import Path
 
 # -- Project information -----------------------------------------------------
 
@@ -24,9 +25,58 @@ extensions = [
     "sphinx.ext.napoleon",  # understand NumPy-style docstrings
     "sphinx.ext.intersphinx",  # link to other projects' docs (Python, httpx…)
     "sphinx.ext.viewcode",  # add "[source]" links to highlighted source code
+    "sphinxcontrib.mermaid",  # diagrams (database schema)
 ]
 
-exclude_patterns = ["_build"]
+exclude_patterns = ["_build", "_generated"]
+
+# Mermaid diagrams: mouse wheel zooms, drag pans; taller box for the schema.
+mermaid_d3_zoom = True
+mermaid_height = "700px"
+
+# -- Generated content -------------------------------------------------------
+# The wall-profile table (from climbing.wall_profiles.WALL_PROFILES) and the
+# database diagram (from climbing.db.SCHEMA) are rendered
+# at every build; the table gets usage counts from the local database if any.
+
+DOCS_DIR = Path(__file__).parent
+GENERATED_DIR = DOCS_DIR / "_generated"
+DB_PATH = DOCS_DIR.parent / "data" / "climbing.db"
+
+
+def _write_wall_profiles_table() -> None:
+    from climbing.wall_profiles import rst_table
+
+    distribution = n_gyms = n_sectors = None
+    if DB_PATH.exists():
+        from climbing.db import connect, wall_profile_distribution
+
+        conn = connect(DB_PATH)
+        try:
+            distribution, n_gyms, n_sectors = wall_profile_distribution(conn)
+        finally:
+            conn.close()
+    GENERATED_DIR.mkdir(exist_ok=True)
+    (GENERATED_DIR / "wall_profiles_table.rst").write_text(
+        rst_table(distribution, n_gyms, n_sectors), encoding="utf-8"
+    )
+
+
+def _write_db_schema() -> None:
+    """Database diagram, generated from the SQL schema itself."""
+    from climbing.db import connect, mermaid_er, rst_tables
+
+    conn = connect(":memory:")
+    try:
+        GENERATED_DIR.mkdir(exist_ok=True)
+        (GENERATED_DIR / "db_schema.mmd").write_text(mermaid_er(conn), encoding="utf-8")
+        (GENERATED_DIR / "db_tables.rst").write_text(rst_tables(conn), encoding="utf-8")
+    finally:
+        conn.close()
+
+
+_write_wall_profiles_table()
+_write_db_schema()
 
 # -- autodoc / napoleon ------------------------------------------------------
 

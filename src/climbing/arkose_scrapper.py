@@ -62,48 +62,12 @@ du corps"); some styles (e.g. 31 "Souplesse") have no category. A boulder
 usually lists both a category and its sub-style. :func:`route_type_names`
 turns the codes into readable labels, like the app does.
 
-.. rubric:: Wall profiles (inferred)
+.. rubric:: Wall profiles
 
-Each gym has a ``zoneProfiles`` field mapping a sector number to a list of
-wall-profile codes, e.g. ``{"11": [3, 7]}``. Unlike styles, **Arkose provides
-no translation for these codes**: the app never displays them (they are
-probably used server-side, e.g. by the coach). The meanings below were
-**inferred** in November 2026 from the 515 open boulders of four gyms (Massy,
-Didot, Chevaleret, Nation), using two sources of evidence:
-
-- the share of style tags per code: from code 1 to 5, "Placement/Sensation"
-  falls from 51 % to 4 % and "Haut du corps" rises from 14 % to 61 %;
-- photos of sectors that carry a single code.
-
-====  ========================  ==========  ==========================================
-code  meaning                   confidence  evidence
-====  ========================  ==========  ==========================================
-1     dalle (slab)              strong      style gradient; photos
-2     vertical                  strong      style gradient
-3     léger dévers              strong      style gradient
-4     dévers                    strong      style gradient
-5     fort dévers               strong      style gradient; photos taken from below
-7     dièdre (inside corner)    strong      photos (4 sectors, 3 gyms)
-8     arête (outside corner)    likely      photos (3 sectors, 2 gyms)
-9     sortie en rétablissement  likely      8 sectors, 2 gyms: walls topped by a
-                                            mantle band. Massy 18 ``[9, 1]`` does not
-                                            fit and is probably a data error
-12    angle d'îlot lisse        hypothesis  1 sector (Didot 11): like code 15 but a
-                                            smoother angle
-13    toit                      hypothesis  Chevaleret 19 is a clear roof, but
-                                            Chevaleret 12 is not: to check on more
-                                            boulders
-15    îlot                      hypothesis  2 sectors (Chevaleret 16, 17): the two
-                                            faces of a free-standing island
-====  ========================  ==========  ==========================================
-
-Codes 9, 12, 13 and 15 were reviewed with a climber who knows these gyms;
-codes 12, 13 and 15 still need more boulders to be confirmed.
-
-Codes 1–5 describe the wall angle and are usually alone or first; 7, 8 and the
-rare codes describe a shape and come on top of an angle (``[4, 7]`` = overhanging
-dièdre). Code 6 and codes 10, 11, 14 were not seen. :data:`WALL_PROFILES` holds
-this table and :func:`wall_profile_names` applies it.
+Each gym also gives every sector a list of wall-profile codes
+(``zoneProfiles``). Arkose does not say what they mean; the inferred meanings
+live in :mod:`climbing.wall_profiles` and are documented on the
+:doc:`wall_profiles` page.
 
 .. rubric:: Usage
 
@@ -128,28 +92,13 @@ from pathlib import Path
 import httpx
 from websockets.sync.client import connect
 
+from climbing.wall_profiles import wall_profile_names
+
 #: Websocket endpoint of the Meteor server (``wss`` = websocket over TLS).
 WS_URL = "wss://plus.arkose.com/websocket"
 
 #: Root of the public Amazon S3 bucket holding the photos.
 S3_URL = "https://socialboulder.s3-eu-west-1.amazonaws.com"
-
-#: Inferred meaning of the gym ``zoneProfiles`` codes: ``code -> (label, confidence)``.
-#: Confidence is ``"strong"``, ``"likely"`` or ``"hypothesis"``; see the module
-#: documentation for the evidence. Codes missing here are unknown.
-WALL_PROFILES: dict[int, tuple[str, str]] = {
-    1: ("dalle", "strong"),
-    2: ("vertical", "strong"),
-    3: ("léger dévers", "strong"),
-    4: ("dévers", "strong"),
-    5: ("fort dévers", "strong"),
-    7: ("dièdre", "strong"),
-    8: ("arête", "likely"),
-    9: ("sortie en rétablissement", "likely"),
-    12: ("angle d'îlot lisse", "hypothesis"),
-    13: ("toit", "hypothesis"),
-    15: ("îlot", "hypothesis"),
-}
 
 
 class DDPClient:
@@ -326,21 +275,24 @@ class Boulder:
     """
 
     wall_profile_names: list[str]
-    """Readable wall profiles, translated by :func:`wall_profile_names`.
+    """Readable wall profiles, translated by
+    :func:`~climbing.wall_profiles.wall_profile_names`.
 
     The meanings are **inferred**, not provided by Arkose: hypotheses end with
     ``" ?"`` and unknown codes appear as ``"#<code>"``. E.g. ``["fort dévers"]``.
     """
 
-    picture_id: str
-    """Id of the boulder photo on S3 (``picture.id``). E.g. ``"mB6TRfeuckfLfdbvx"``."""
+    picture_id: str | None
+    """Id of the boulder photo on S3 (``picture.id``), ``None`` if the boulder has
+    no photo. E.g. ``"mB6TRfeuckfLfdbvx"``."""
 
     picture_format: str
     """File extension of the photo: ``"webp"`` if ``picture.format`` says so,
     ``"jpg"`` otherwise (same rule as the Arkose+ app). E.g. ``"jpg"``."""
 
-    picture_url: str
-    """Full-resolution photo URL, built from ``picture_id`` and ``picture_format``."""
+    picture_url: str | None
+    """Full-resolution photo URL, built from ``picture_id`` and ``picture_format``
+    (``None`` without photo)."""
 
 
 def parse_url(url: str) -> tuple[str, str]:
@@ -420,27 +372,6 @@ def route_type_names(codes: list[int], catalog: list) -> list[str]:
     return names
 
 
-def wall_profile_names(codes: list[int]) -> list[str]:
-    """Translate wall-profile codes with :data:`WALL_PROFILES`.
-
-    Codes whose meaning is only a hypothesis get a ``" ?"`` suffix, and
-    unknown codes are kept as ``"#<code>"`` so nothing is silently lost.
-
-    >>> wall_profile_names([4, 7])
-    ['dévers', 'dièdre']
-    >>> wall_profile_names([2, 13, 6])
-    ['vertical', 'toit ?', '#6']
-    """
-    names = []
-    for code in codes:
-        if code not in WALL_PROFILES:
-            names.append(f"#{code}")
-            continue
-        label, confidence = WALL_PROFILES[code]
-        names.append(f"{label} ?" if confidence == "hypothesis" else label)
-    return names
-
-
 def fetch_boulder(boulder_id: str, gym_slug: str) -> Boulder:
     """Query the Arkose server and return the boulder with its decoded grade.
 
@@ -468,18 +399,41 @@ def fetch_boulder(boulder_id: str, gym_slug: str) -> Boulder:
             for g in ddp.collections.get("gyms", {}).values()
             if g.get("slug") == gym_slug
         ),
-        {},
+        {"slug": gym_slug},
     )
+    return boulder_from_docs(boulder_id, b, gym)
 
+
+def picture_format(doc: dict) -> str:
+    """Photo file extension of a boulder document: ``"webp"`` or ``"jpg"``.
+
+    Newer photos are stored as WebP; the Arkose+ app picks the extension
+    from ``picture.format`` the same way.
+    """
+    return "webp" if (doc.get("picture") or {}).get("format") == "webp" else "jpg"
+
+
+def boulder_from_docs(boulder_id: str, b: dict, gym: dict) -> Boulder:
+    """Build a :class:`Boulder` from raw Meteor documents.
+
+    Parameters
+    ----------
+    boulder_id
+        The boulder's ``_id`` (DDP sends it beside the fields, not inside).
+    b
+        The boulder document's fields.
+    gym
+        The gym document (from ``_gyms.info``), used to decode numbers into
+        colours, style labels and wall profiles.
+    """
     level = b.get("label")
-    codes = b.get("routeTypes", [])
+    codes = b.get("routeTypes") or []
     profiles = gym.get("zoneProfiles", {}).get(str(b.get("zone")), [])
-    pic_id = b["picture"]["id"]
-    # Newer photos are stored as WebP; the app picks the extension this way.
-    ext = "webp" if b["picture"].get("format") == "webp" else "jpg"
+    pic_id = (b.get("picture") or {}).get("id")
+    ext = picture_format(b)
     return Boulder(
         id=boulder_id,
-        gym=gym_slug,
+        gym=gym.get("slug", b.get("gym", "")),
         zone=b.get("zone"),
         number=b.get("boulderNum"),
         level=level,
@@ -494,7 +448,7 @@ def fetch_boulder(boulder_id: str, gym_slug: str) -> Boulder:
         wall_profile_names=wall_profile_names(profiles),
         picture_id=pic_id,
         picture_format=ext,
-        picture_url=f"{S3_URL}/bouldersPics/{pic_id}.{ext}",
+        picture_url=f"{S3_URL}/bouldersPics/{pic_id}.{ext}" if pic_id else None,
     )
 
 
@@ -505,6 +459,8 @@ def download_picture(boulder: Boulder, out_dir: Path) -> Path:
     the former does not exist. Raises ``httpx.HTTPStatusError`` if neither is
     available.
     """
+    if not boulder.picture_url:
+        raise LookupError(f"Boulder {boulder.id} has no photo")
     out_dir.mkdir(parents=True, exist_ok=True)
     ext = boulder.picture_format
     path = out_dir / f"{boulder.id}.{ext}"

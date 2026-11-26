@@ -1,0 +1,578 @@
+"""SQLite storage for Arkose gyms and boulders.
+
+The database is a single file (by default ``data/climbing.db``) that can be
+opened with Python's built-in :mod:`sqlite3`, `DB Browser for SQLite
+<https://sqlitebrowser.org/>`_, or loaded into pandas with
+``pandas.read_sql("SELECT * FROM boulders_full", conn)``.
+
+.. rubric:: Tables
+
+==========================  ======================================================
+table                       content
+==========================  ======================================================
+``gyms``                    one row per gym, with its full configuration
+``zones``                   one row per sector: wall-profile codes and labels
+``route_types``             each gym's style catalog (code, label, parent)
+``boulders``                one row per boulder, updated at every pull
+``boulder_route_types``     the style codes of each boulder (one row per code)
+``snapshots``               one row per boulder **per pull**: counters and grade
+                            at that time, to follow how they evolve
+``boulder_setters``         pseudonymous route setters of each boulder (see below)
+``boulders_full`` (view)    boulders joined with their sector's wall profile
+==========================  ======================================================
+
+.. rubric:: Design choices
+
+- **Photos are not stored**, only their URLs (:data:`climbing.arkose_scrapper.S3_URL`).
+  They stay reachable after a boulder is taken down, and not downloading them
+  keeps the load on Arkose's servers low.
+- **Raw documents are kept** in ``raw_json`` columns, so no field is lost,
+  including ones not decoded yet. SQLite can query them with ``json_extract``.
+- **Personal data is removed** before storage (see :data:`PERSONAL_FIELDS`):
+  lists of climbers who sent, liked or follow a boulder, setter profiles, and
+  staff names or e-mails. Only aggregate counters are kept.
+- **Dates** are stored as ISO 8601 strings in UTC.
+
+.. rubric:: Route setters (pseudonymous)
+
+To compare how each setter grades (e.g. initial vs. final grade), boulders
+are linked to their setters through **pseudonyms**, never names or account
+ids. A pseudonym is an HMAC-SHA256 of the identifier with a secret key kept
+outside the database (:data:`DEFAULT_KEY`, created on first use): the same
+setter always gets the same pseudonym, but the database alone cannot tell who
+it is. Each boulder can have rows of two kinds (``role`` column):
+
+- ``"setter"``: one row per name listed in ``routeSetter`` (a boulder is often
+  set by two people). Names are scoped to the gym before hashing, since the
+  same first name in two gyms is usually two people;
+- ``"account"``: the ``setterId`` account, global across gyms. It is probably
+  the person who *entered* the boulder in the app, not necessarily a setter.
+
+This is pseudonymisation, not anonymisation: someone who knows a gym may guess
+who a pseudonym is from the boulders it set. Keep per-setter results private.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+from climbing.arkose_scrapper import S3_URL, boulder_from_docs, picture_format
+from climbing.wall_profiles import wall_profile_names
+
+#: Default location of the database file.
+DEFAULT_DB = Path("data/climbing.db")
+
+#: Default location of the secret key used for setter pseudonyms. Keep it out
+#: of the database and out of git (``data/`` is git-ignored); without it, the
+#: pseudonyms cannot be linked back to people.
+DEFAULT_KEY = Path("data/.setter_key")
+
+#: Fields removed from boulder documents before storage: they identify people.
+PERSONAL_FIELDS = frozenset(
+    {
+        "sentsList",
+        "flashesList",
+        "likesList",
+        "dislikesList",
+        "projectsList",
+        "followers",
+        "commentsList",
+        "reportsList",
+        "setterId",
+        "setterProfile",
+        "routeSetter",
+    }
+)
+
+#: Fields removed from gym documents before storage: staff names and e-mails.
+PERSONAL_GYM_FIELDS = frozenset({"managersEmails", "routeSetters"})
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS gyms (
+    slug                TEXT PRIMARY KEY,   -- e.g. "arkose/massy"
+    name                TEXT,
+    city                TEXT,
+    country             TEXT,
+    boulder_life_days   INTEGER,            -- average days before a boulder is taken down
+    open_boulders       INTEGER,            -- open boulders at the last pull
+    raw_json            TEXT NOT NULL,      -- full gym document, staff data removed
+    fetched_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS zones (
+    gym             TEXT NOT NULL REFERENCES gyms(slug),
+    zone            INTEGER NOT NULL,   -- sector number
+    name            TEXT,
+    profiles        TEXT NOT NULL,      -- JSON list of wall-profile codes
+    profile_names   TEXT NOT NULL,      -- JSON list of inferred labels
+    PRIMARY KEY (gym, zone)
+);
+
+CREATE TABLE IF NOT EXISTS route_types (
+    gym         TEXT NOT NULL REFERENCES gyms(slug),
+    code        INTEGER NOT NULL,
+    label       TEXT NOT NULL,
+    parent      INTEGER,                -- category code, NULL for top level
+    useful      INTEGER,                -- 1 if shown in the public filter
+    PRIMARY KEY (gym, code)
+);
+
+CREATE TABLE IF NOT EXISTS boulders (
+    id                  TEXT PRIMARY KEY,
+    gym                 TEXT NOT NULL REFERENCES gyms(slug),
+    zone                INTEGER,        -- sector number (see zones)
+    number              INTEGER,        -- boulder number shown in the app
+    level               INTEGER,        -- 3 (jaune) to 8 (violet)
+    level_name          TEXT,           -- colour name of the level
+    sub_grade           TEXT,           -- "1" (easy) to "5" (hard) within the level
+    points              INTEGER,        -- points for a send; grows with the grade
+    initial_level       INTEGER,        -- level given by the setter
+    initial_sub_grade   TEXT,           -- sub-grade given by the setter
+    temp_grade          INTEGER,        -- 1 while the grade is provisional
+    hold_color          TEXT,           -- actual colour of the holds
+    route_type_names    TEXT,           -- JSON list of readable styles
+    sents_count         INTEGER,        -- climbers who logged a send
+    flashes_count       INTEGER,        -- sends on the first try
+    likes_count         INTEGER,
+    day7_sents_ratio    REAL,           -- Arkose "day7SentsCount": 0-1 success
+                                        -- score over the first 7 days, feeds
+                                        -- auto-grading; NULL before day 7 and
+                                        -- for levels 3-4. Higher = easier
+    is_closed           INTEGER NOT NULL DEFAULT 0,  -- 1 once taken down
+    created_at          TEXT,           -- opening date
+    closed_at           TEXT,           -- planned or actual take-down date
+    picture_id          TEXT,
+    picture_format      TEXT,
+    picture_url         TEXT,           -- full resolution
+    picture_url_800     TEXT,           -- 800 px wide
+    raw_json            TEXT NOT NULL,  -- full boulder document, personal data removed
+    first_seen          TEXT NOT NULL,  -- first pull that saw it
+    last_seen           TEXT NOT NULL   -- last pull that saw it open
+);
+CREATE INDEX IF NOT EXISTS boulders_gym_zone ON boulders (gym, zone);
+
+CREATE TABLE IF NOT EXISTS boulder_route_types (
+    boulder_id  TEXT NOT NULL REFERENCES boulders(id),
+    code        INTEGER NOT NULL,       -- style code (see route_types)
+    PRIMARY KEY (boulder_id, code)
+);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    boulder_id      TEXT NOT NULL REFERENCES boulders(id),
+    fetched_at      TEXT NOT NULL,      -- time of the pull
+    level           INTEGER,
+    sub_grade       TEXT,
+    temp_grade      INTEGER,
+    sents_count     INTEGER,
+    flashes_count   INTEGER,
+    likes_count     INTEGER,
+    is_closed       INTEGER,
+    PRIMARY KEY (boulder_id, fetched_at)
+);
+
+CREATE TABLE IF NOT EXISTS boulder_setters (
+    boulder_id  TEXT NOT NULL REFERENCES boulders(id),
+    setter      TEXT NOT NULL,      -- pseudonym, e.g. "s_3f9a1c2b7e"
+    role        TEXT NOT NULL,      -- "setter" (routeSetter) or "account" (setterId)
+    PRIMARY KEY (boulder_id, setter, role)
+);
+CREATE INDEX IF NOT EXISTS boulder_setters_setter ON boulder_setters (setter);
+
+CREATE VIEW IF NOT EXISTS boulders_full AS
+SELECT b.*, z.profiles AS wall_profiles, z.profile_names AS wall_profile_names
+FROM boulders b
+LEFT JOIN zones z ON z.gym = b.gym AND z.zone = b.zone;
+"""
+
+
+def connect(path: Path | str = DEFAULT_DB) -> sqlite3.Connection:
+    """Open (and create if needed) the database, with the schema applied.
+
+    Use ``":memory:"`` for a throwaway in-memory database (handy in tests).
+    """
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def load_or_create_key(path: Path | str = DEFAULT_KEY) -> bytes:
+    """Return the secret key for setter pseudonyms, creating it on first use."""
+    path = Path(path)
+    if path.exists():
+        return path.read_bytes()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = secrets.token_bytes(32)
+    path.write_bytes(key)
+    return key
+
+
+def pseudonym(key: bytes, *parts: str) -> str:
+    """Stable, non-reversible pseudonym for an identifier (HMAC-SHA256).
+
+    >>> pseudonym(b"k", "arkose/massy", "chris") == pseudonym(b"k", "arkose/massy", "chris")
+    True
+    >>> pseudonym(b"k", "arkose/massy", "chris") == pseudonym(b"other", "arkose/massy", "chris")
+    False
+    """
+    digest = hmac.new(key, "".join(parts).encode("utf-8"), hashlib.sha256)
+    return "s_" + digest.hexdigest()[:10]
+
+
+def setter_pseudonyms(doc: dict, gym_slug: str, key: bytes) -> set[tuple[str, str]]:
+    """``{(pseudonym, role)}`` for a boulder document's setters.
+
+    Names from ``routeSetter`` are normalised (trimmed, case-folded) and scoped
+    to the gym; the ``setterId`` account is hashed on its own.
+    """
+    rows = set()
+    for name in doc.get("routeSetter") or []:
+        name = str(name).strip().casefold()
+        if name:
+            rows.add((pseudonym(key, "name", gym_slug, name), "setter"))
+    if doc.get("setterId"):
+        rows.add((pseudonym(key, "account", str(doc["setterId"])), "account"))
+    return rows
+
+
+def now_utc() -> str:
+    """Current time as an ISO 8601 UTC string, e.g. ``"2026-11-26T19:30:00+00:00"``."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def ejson_date(value) -> str | None:
+    """Convert a Meteor date (``{"$date": milliseconds}``) to ISO 8601 UTC.
+
+    >>> ejson_date({"$date": 0})
+    '1970-01-01T00:00:00+00:00'
+    >>> ejson_date(None) is None
+    True
+    """
+    if not isinstance(value, dict) or "$date" not in value:
+        return None
+    ts = value["$date"] / 1000
+    return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
+
+
+def strip_fields(doc: dict, fields: frozenset[str]) -> dict:
+    """Return a copy of ``doc`` without the given top-level fields."""
+    return {k: v for k, v in doc.items() if k not in fields}
+
+
+def _bool(value) -> int | None:
+    return None if value is None else int(bool(value))
+
+
+def upsert_gym(conn: sqlite3.Connection, gym: dict, fetched_at: str) -> None:
+    """Insert or update a gym, its sectors and its style catalog."""
+    slug = gym["slug"]
+    clean = strip_fields(gym, PERSONAL_GYM_FIELDS)
+    conn.execute(
+        """
+        INSERT INTO gyms (slug, name, city, country, boulder_life_days,
+                          open_boulders, raw_json, fetched_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (slug) DO UPDATE SET
+            name = excluded.name, city = excluded.city,
+            country = excluded.country,
+            boulder_life_days = excluded.boulder_life_days,
+            open_boulders = excluded.open_boulders,
+            raw_json = excluded.raw_json, fetched_at = excluded.fetched_at
+        """,
+        (
+            slug,
+            gym.get("name"),
+            gym.get("city"),
+            gym.get("country"),
+            gym.get("bouldersLifeLength"),
+            (gym.get("bouldersCounts") or {}).get("0"),
+            json.dumps(clean, ensure_ascii=False),
+            fetched_at,
+        ),
+    )
+    zones = gym.get("zones") or {}
+    profiles = gym.get("zoneProfiles") or {}
+    for zone in sorted(set(zones) | set(profiles), key=int):
+        codes = profiles.get(zone, [])
+        conn.execute(
+            """
+            INSERT INTO zones (gym, zone, name, profiles, profile_names)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (gym, zone) DO UPDATE SET
+                name = excluded.name, profiles = excluded.profiles,
+                profile_names = excluded.profile_names
+            """,
+            (
+                slug,
+                int(zone),
+                (zones.get(zone) or {}).get("name"),
+                json.dumps(codes),
+                json.dumps(wall_profile_names(codes), ensure_ascii=False),
+            ),
+        )
+    for code, info in gym.get("routeTypes") or []:
+        parent = info[6] if len(info) > 6 and info[6] is not False else None
+        conn.execute(
+            """
+            INSERT INTO route_types (gym, code, label, parent, useful)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (gym, code) DO UPDATE SET
+                label = excluded.label, parent = excluded.parent,
+                useful = excluded.useful
+            """,
+            (slug, code, info[0], parent, _bool(info[1] if len(info) > 1 else None)),
+        )
+
+
+def upsert_boulder(
+    conn: sqlite3.Connection,
+    boulder_id: str,
+    doc: dict,
+    gym: dict,
+    fetched_at: str,
+    setter_key: bytes | None = None,
+) -> None:
+    """Insert or update a boulder, its styles and setters, and add a snapshot.
+
+    ``first_seen`` is kept from the first insertion; ``last_seen`` is set to
+    ``fetched_at``. Personal fields are removed from ``raw_json``. Setters are
+    stored as pseudonyms (see above) only when ``setter_key`` is given.
+    """
+    b = boulder_from_docs(boulder_id, doc, gym)
+    clean = strip_fields(doc, PERSONAL_FIELDS)
+    ext = picture_format(doc)
+    row = {
+        "id": boulder_id,
+        "gym": b.gym,
+        "zone": b.zone,
+        "number": b.number,
+        "level": b.level,
+        "level_name": b.level_name,
+        "sub_grade": b.sub_grade,
+        "points": b.points,
+        "initial_level": doc.get("initialLabel"),
+        "initial_sub_grade": doc.get("initialGrade"),
+        "temp_grade": _bool(doc.get("tempGrade")),
+        "hold_color": b.hold_color,
+        "route_type_names": json.dumps(b.route_type_names, ensure_ascii=False),
+        "sents_count": doc.get("sentsCount"),
+        "flashes_count": doc.get("flashesCount"),
+        "likes_count": doc.get("likesCount"),
+        "day7_sents_ratio": doc.get("day7SentsCount"),
+        "is_closed": int(bool(doc.get("isClosed"))),
+        "created_at": ejson_date(doc.get("createdAt")),
+        "closed_at": ejson_date(doc.get("closedAt")),
+        "picture_id": b.picture_id,
+        "picture_format": ext,
+        "picture_url": b.picture_url,
+        "picture_url_800": (
+            f"{S3_URL}/800/bouldersPics/{b.picture_id}.{ext}" if b.picture_id else None
+        ),
+        "raw_json": json.dumps(clean, ensure_ascii=False),
+        "first_seen": fetched_at,
+        "last_seen": fetched_at,
+    }
+    cols = ", ".join(row)
+    marks = ", ".join(f":{k}" for k in row)
+    updates = ", ".join(
+        f"{k} = excluded.{k}" for k in row if k not in ("id", "first_seen")
+    )
+    conn.execute(
+        f"INSERT INTO boulders ({cols}) VALUES ({marks}) "
+        f"ON CONFLICT (id) DO UPDATE SET {updates}",
+        row,
+    )
+    conn.execute("DELETE FROM boulder_route_types WHERE boulder_id = ?", (boulder_id,))
+    conn.executemany(
+        "INSERT INTO boulder_route_types (boulder_id, code) VALUES (?, ?)",
+        [(boulder_id, c) for c in dict.fromkeys(b.route_types)],
+    )
+    if setter_key is not None:
+        conn.execute("DELETE FROM boulder_setters WHERE boulder_id = ?", (boulder_id,))
+        conn.executemany(
+            "INSERT INTO boulder_setters (boulder_id, setter, role) VALUES (?, ?, ?)",
+            [
+                (boulder_id, s, role)
+                for s, role in setter_pseudonyms(doc, b.gym, setter_key)
+            ],
+        )
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO snapshots (boulder_id, fetched_at, level, sub_grade,
+            temp_grade, sents_count, flashes_count, likes_count, is_closed)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            boulder_id,
+            fetched_at,
+            row["level"],
+            row["sub_grade"],
+            row["temp_grade"],
+            row["sents_count"],
+            row["flashes_count"],
+            row["likes_count"],
+            row["is_closed"],
+        ),
+    )
+
+
+def wall_profile_distribution(
+    conn: sqlite3.Connection,
+) -> tuple[dict[int, tuple[int, int]], int, int]:
+    """Count, for each wall-profile code, the gyms and sectors that carry it.
+
+    Returns ``(distribution, n_gyms, n_sectors)`` where ``distribution`` maps
+    ``code -> (gyms, sectors)``. Used to build the documentation table
+    (:func:`climbing.wall_profiles.rst_table`).
+    """
+    gyms: dict[int, set[str]] = {}
+    sectors: dict[int, int] = {}
+    for gym, profiles in conn.execute("SELECT gym, profiles FROM zones"):
+        for code in set(json.loads(profiles)):
+            gyms.setdefault(code, set()).add(gym)
+            sectors[code] = sectors.get(code, 0) + 1
+    n_gyms = conn.execute("SELECT COUNT(*) FROM gyms").fetchone()[0]
+    n_sectors = conn.execute("SELECT COUNT(*) FROM zones").fetchone()[0]
+    return {c: (len(gyms[c]), sectors[c]) for c in gyms}, n_gyms, n_sectors
+
+
+#: Relations that are real but not declared as foreign keys (composite keys),
+#: shown in :func:`mermaid_er`: ``(parent, child, shared key)``.
+IMPLICIT_RELATIONS = [
+    ("zones", "boulders", "gym + zone"),
+    ("route_types", "boulder_route_types", "gym + code"),
+]
+
+#: Words describing each relation in :func:`mermaid_er`, read from parent to
+#: child: ``(parent, child) -> verb``. The shared key is added in parentheses.
+RELATION_WORDS = {
+    ("gyms", "zones"): "has sectors",
+    ("gyms", "route_types"): "defines styles",
+    ("gyms", "boulders"): "hosts",
+    ("zones", "boulders"): "contains",
+    ("route_types", "boulder_route_types"): "labels",
+    ("boulders", "boulder_route_types"): "is tagged with",
+    ("boulders", "snapshots"): "is recorded at each pull in",
+    ("boulders", "boulder_setters"): "is set by",
+}
+
+
+def mermaid_er(conn: sqlite3.Connection) -> str:
+    """Render the database schema as a Mermaid ``erDiagram``.
+
+    Built from SQLite's own catalog (tables, columns, primary and foreign
+    keys), so the diagram always matches :data:`SCHEMA`. Used by the
+    documentation build.
+    """
+    tables = [
+        name
+        for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+        )
+    ]
+    lines = ["erDiagram", "    direction LR"]
+    relations = []
+    for table in tables:
+        fks = conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
+        fk_cols = {fk[3] for fk in fks}
+        lines.append(f"    {table} {{")
+        for _, col, ctype, _, _, pk in conn.execute(f"PRAGMA table_info({table})"):
+            keys = ",".join(k for k, on in (("PK", pk), ("FK", col in fk_cols)) if on)
+            lines.append(f"        {ctype or 'TEXT'} {col}{' ' + keys if keys else ''}")
+        lines.append("    }")
+        relations += [(fk[2], table, fk[3]) for fk in fks]
+
+    def label(parent: str, child: str, key: str) -> str:
+        words = RELATION_WORDS.get((parent, child))
+        return f"{words} ({key})" if words else key
+
+    lines += [
+        f'    {parent} ||--o{{ {child} : "{label(parent, child, key)}"'
+        for parent, child, key in relations
+    ]
+    lines += [
+        f'    {parent} ||..o{{ {child} : "{label(parent, child, key)}"'
+        for parent, child, key in IMPLICIT_RELATIONS
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def column_comments(schema: str = SCHEMA) -> dict[tuple[str, str], str]:
+    """Read the ``-- comments`` written next to each column in the SQL schema.
+
+    Returns ``{(table, column): comment}``; comment lines that continue on
+    the next lines are joined.
+
+    >>> schema = '''
+    ... CREATE TABLE IF NOT EXISTS t (
+    ...     a INTEGER,  -- first
+    ...                 -- line two
+    ...     b TEXT
+    ... );'''
+    >>> column_comments(schema)
+    {('t', 'a'): 'first line two'}
+    """
+    comments: dict[tuple[str, str], str] = {}
+    table = last = None
+    for line in schema.splitlines():
+        if m := re.match(r"\s*CREATE TABLE IF NOT EXISTS (\w+)", line):
+            table, last = m.group(1), None
+        elif m := re.match(r"\s+(\w+)\s+[A-Z]+\b.*?--\s*(.*)$", line):
+            last = (table, m.group(1))
+            comments[last] = m.group(2).strip()
+        elif (m := re.match(r"\s+--\s*(.*)$", line)) and last:
+            comments[last] += " " + m.group(1).strip()
+        elif re.match(r"\s+(\w+)\s+[A-Z]+", line):
+            last = None
+    return comments
+
+
+def rst_tables(conn: sqlite3.Connection) -> str:
+    """Describe every table as a small reStructuredText table (one per table).
+
+    Columns: name, type, key (primary / foreign, with the target) and the
+    description taken from :func:`column_comments`. Built from SQLite's
+    catalog, like :func:`mermaid_er`.
+    """
+    comments = column_comments()
+    out = []
+    for (table,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+    ):
+        fks = {
+            fk[3]: f"{fk[2]}.{fk[4]}"
+            for fk in conn.execute(f"PRAGMA foreign_key_list({table})")
+        }
+        out += [
+            f".. rubric:: {table}",
+            "",
+            ".. list-table::",
+            "   :header-rows: 1",
+            "   :widths: 25 12 18 45",
+            "",
+            "   * - column",
+            "     - type",
+            "     - key",
+            "     - description",
+        ]
+        for _, col, ctype, _, _, pk in conn.execute(f"PRAGMA table_info({table})"):
+            keys = (["PK"] if pk else []) + ([f"FK → {fks[col]}"] if col in fks else [])
+            out += [
+                f"   * - ``{col}``",
+                f"     - {ctype}",
+                f"     - {', '.join(keys)}",
+                f"     - {comments.get((table, col), '')}",
+            ]
+        out.append("")
+    return "\n".join(out)

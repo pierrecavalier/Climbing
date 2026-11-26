@@ -1,7 +1,12 @@
 API reference
 =============
 
-climbing.arkose_scrapper
-------------------------
+One page per Python module of the ``climbing`` package.
 
-.. automodule:: climbing.arkose_scrapper
+.. toctree::
+   :maxdepth: 1
+
+   api/arkose_scrapper
+   api/db
+   api/pull
+   api/wall_profiles

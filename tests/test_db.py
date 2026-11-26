@@ -1,0 +1,178 @@
+import json
+
+from climbing import db
+
+GYM = {
+    "slug": "arkose/test",
+    "name": "Arkose Test",
+    "city": "Paris",
+    "bouldersLifeLength": 31,
+    "bouldersCounts": {"0": 1},
+    "labels": {"8": "violet"},
+    "holdsColors": {"8": "violettes"},
+    "zones": {"13": {"name": "13", "left": 12, "right": 14}},
+    "zoneProfiles": {"13": [5]},
+    "routeTypes": [
+        [41, ["Physique", True, False, False, False, "", False, [2]]],
+        [2, ["Haut du corps", True, True, True, True, "", 41]],
+    ],
+    "managersEmails": {"managers": ["someone@example.com"]},
+    "routeSetters": ["Alice"],
+}
+
+BOULDER = {
+    "gym": "arkose/test",
+    "zone": 13,
+    "boulderNum": 13,
+    "label": 8,
+    "grade": "3",
+    "initialLabel": 8,
+    "initialGrade": "2",
+    "tempGrade": True,
+    "arbitraryPoints": 800,
+    "holdsColor": 8,
+    "routeTypes": [41, 2],
+    "sentsCount": 10,
+    "sentsList": ["user1", "user2"],
+    "setterProfile": {"name": "Chris"},
+    "routeSetter": ["Chris"],
+    "createdAt": {"$date": 1764000000000},
+    "picture": {"id": "pic123", "format": "webp"},
+}
+
+
+def setup():
+    conn = db.connect(":memory:")
+    db.upsert_gym(conn, GYM, "2026-11-26T00:00:00+00:00")
+    db.upsert_boulder(conn, "b1", BOULDER, GYM, "2026-11-26T00:00:00+00:00")
+    return conn
+
+
+def test_boulder_row_is_decoded():
+    conn = setup()
+    row = conn.execute(
+        "SELECT level_name, sub_grade, initial_sub_grade, temp_grade, points, "
+        "hold_color, route_type_names, picture_url, picture_url_800, created_at "
+        "FROM boulders WHERE id = 'b1'"
+    ).fetchone()
+    assert row[:6] == ("violet", "3", "2", 1, 800, "violettes")
+    assert json.loads(row[6]) == ["Physique : Haut du corps"]
+    assert row[7].endswith("/bouldersPics/pic123.webp")
+    assert row[8].endswith("/800/bouldersPics/pic123.webp")
+    assert row[9].startswith("2025-11-24")
+
+
+def test_personal_data_is_not_stored():
+    conn = setup()
+    raw = json.loads(conn.execute("SELECT raw_json FROM boulders").fetchone()[0])
+    assert {"sentsList", "setterProfile", "routeSetter"}.isdisjoint(raw)
+    assert raw["sentsCount"] == 10
+    gym_raw = json.loads(conn.execute("SELECT raw_json FROM gyms").fetchone()[0])
+    assert {"managersEmails", "routeSetters"}.isdisjoint(gym_raw)
+
+
+def test_zones_route_types_and_view():
+    conn = setup()
+    assert conn.execute(
+        "SELECT code FROM boulder_route_types ORDER BY code"
+    ).fetchall() == [
+        (2,),
+        (41,),
+    ]
+    assert conn.execute(
+        "SELECT label, parent FROM route_types WHERE code = 2"
+    ).fetchone() == ("Haut du corps", 41)
+    profiles, names = conn.execute(
+        "SELECT wall_profiles, wall_profile_names FROM boulders_full"
+    ).fetchone()
+    assert json.loads(profiles) == [5]
+    assert json.loads(names) == ["fort dévers"]
+
+
+def test_second_pull_updates_and_keeps_history():
+    conn = setup()
+    later = dict(BOULDER, sentsCount=25, grade="4", tempGrade=False)
+    db.upsert_boulder(conn, "b1", later, GYM, "2026-12-03T00:00:00+00:00")
+    assert conn.execute("SELECT COUNT(*) FROM boulders").fetchone()[0] == 1
+    first, last, grade = conn.execute(
+        "SELECT first_seen, last_seen, sub_grade FROM boulders"
+    ).fetchone()
+    assert first.startswith("2026-11-26")
+    assert last.startswith("2026-12-03")
+    assert grade == "4"
+    history = conn.execute(
+        "SELECT sents_count, sub_grade FROM snapshots ORDER BY fetched_at"
+    ).fetchall()
+    assert history == [(10, "3"), (25, "4")]
+
+
+def test_boulder_without_picture():
+    conn = db.connect(":memory:")
+    db.upsert_gym(conn, GYM, "t")
+    db.upsert_boulder(conn, "b2", {**BOULDER, "picture": None}, GYM, "t")
+    assert conn.execute(
+        "SELECT picture_url, picture_url_800 FROM boulders"
+    ).fetchone() == (None, None)
+
+
+KEY = b"test-key"
+
+
+def test_setters_are_pseudonymous_and_stable():
+    conn = db.connect(":memory:")
+    db.upsert_gym(conn, GYM, "t")
+    doc = {**BOULDER, "routeSetter": ["Chris", " emile "], "setterId": "acc42"}
+    db.upsert_boulder(conn, "b1", doc, GYM, "t", setter_key=KEY)
+    rows = conn.execute(
+        "SELECT setter, role FROM boulder_setters ORDER BY role, setter"
+    ).fetchall()
+    assert [r[1] for r in rows] == ["account", "setter", "setter"]
+    assert all(r[0].startswith("s_") for r in rows)
+    dump = "\n".join(conn.iterdump())
+    for secret in ("Chris", "chris", "emile", "acc42"):
+        assert secret not in dump
+    # Same setter, other boulder, other case: same pseudonym.
+    db.upsert_boulder(
+        conn, "b2", {**BOULDER, "routeSetter": ["CHRIS"]}, GYM, "t", setter_key=KEY
+    )
+    chris = db.pseudonym(KEY, "name", "arkose/test", "chris")
+    assert conn.execute(
+        "SELECT COUNT(*) FROM boulder_setters WHERE setter = ?", (chris,)
+    ).fetchone() == (2,)
+
+
+def test_pseudonym_depends_on_key_and_gym():
+    a = db.pseudonym(KEY, "name", "arkose/massy", "chris")
+    assert a != db.pseudonym(b"other", "name", "arkose/massy", "chris")
+    assert a != db.pseudonym(KEY, "name", "arkose/didot", "chris")
+
+
+def test_no_setters_without_key():
+    conn = setup()
+    assert conn.execute("SELECT COUNT(*) FROM boulder_setters").fetchone() == (0,)
+
+
+def test_key_is_created_once(tmp_path):
+    path = tmp_path / "key"
+    first = db.load_or_create_key(path)
+    assert len(first) == 32
+    assert db.load_or_create_key(path) == first
+
+
+def test_mermaid_er_matches_schema():
+    er = db.mermaid_er(db.connect(":memory:"))
+    assert er.startswith("erDiagram\n")
+    for table in ("gyms", "zones", "boulders", "snapshots", "boulder_setters"):
+        assert f"    {table} {{" in er
+    assert "TEXT id PK" in er
+    assert 'gyms ||--o{ boulders : "hosts (gym)"' in er
+    assert 'zones ||..o{ boulders : "contains (gym + zone)"' in er
+
+
+def test_rst_tables_describe_every_column():
+    text = db.rst_tables(db.connect(":memory:"))
+    assert ".. rubric:: boulders" in text
+    assert "FK → gyms.slug" in text
+    assert "3 (jaune) to 8 (violet)" in text
+    # A comment spread over several lines is joined.
+    assert "Higher = easier" in db.column_comments()[("boulders", "day7_sents_ratio")]

@@ -208,3 +208,6 @@ __marimo__/
 
 # Scraped data
 data/
+
+# Generated documentation sources
+docs/_generated/

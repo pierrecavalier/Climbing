@@ -11,7 +11,16 @@ uv run pytest                # run tests
 uv run ruff check .          # lint
 ```
 
-## Fetch a boulder
+## Pull all boulders
+
+```sh
+uv run python -m climbing.pull
+```
+
+Stores every open boulder of every Arkose bouldering gym in `data/climbing.db`
+(SQLite). Photos are not downloaded, only their URLs.
+
+## Fetch a single boulder
 
 ```sh
 uv run python -m climbing.arkose_scrapper "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
