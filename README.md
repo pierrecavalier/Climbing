@@ -1,2 +1,31 @@
 # Climbing
 Looking to assess the grade of a given boulder in a gym
+
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv sync                      # create .venv and install dependencies
+uv run pytest                # run tests
+uv run ruff check .          # lint
+```
+
+## Fetch a boulder
+
+```sh
+uv run python -m climbing.arkose_scrapper "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
+```
+
+Writes the photo and its grade (`<id>.jpg`, `<id>.json`) to `data/raw/`.
+Data is for personal use only (see Arkose+ terms) and is not committed.
+
+## Documentation
+
+Built with [Sphinx](https://www.sphinx-doc.org/) (sources in `docs/`):
+
+```sh
+uv run sphinx-build -W -b html docs docs/_build/html
+```
+
+Then open `docs/_build/html/index.html`.
