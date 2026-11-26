@@ -211,3 +211,6 @@ data/
 
 # Generated documentation sources
 docs/_generated/
+
+# Update reports (contain Arkose data)
+logs/

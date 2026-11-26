@@ -55,6 +55,24 @@ the confirmed grade with the setter's initial grade:
 Setters are pseudonyms (see :mod:`climbing.db`): keep per-setter results
 private.
 
+Weekly update
+-------------
+
+.. code-block:: sh
+
+   uv run python -m climbing.update
+
+Adds new boulders, closes and freezes the ones taken down (with their final
+values, fetched by id), updates the others, and writes a Markdown report to
+``logs/<date>_<time>.md``: boulders added and closed, grade revisions,
+unexpected changes, a watch list and errors. The database is backed up to
+``data/backups/`` first (the last 4 copies are kept). See
+:mod:`climbing.update`.
+
+It is meant to run every Monday through the Windows Task Scheduler, with
+"run as soon as possible after a missed start", so it runs at the next logon
+if the computer was off.
+
 Example notebooks
 -----------------
 
@@ -120,6 +138,12 @@ None of these are committed (they are listed in ``.gitignore``):
      - ``python -m climbing.pull`` (first run)
      - secret key behind the setter pseudonyms. Keep it private; deleting it
        makes the next pull assign new, unrelated pseudonyms
+   * - ``data/backups/climbing-<date>.db``
+     - ``python -m climbing.update``
+     - copy of the database taken before each update (last 4 kept)
+   * - ``logs/<date>_<time>.md``
+     - ``python -m climbing.update``
+     - report of one update: added, closed, grade revisions, anomalies
    * - ``data/raw/<id>.jpg`` / ``.webp``
      - ``python -m climbing.arkose_scrapper``
      - full-resolution photo of one boulder's wall

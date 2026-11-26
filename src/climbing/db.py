@@ -60,6 +60,7 @@ import json
 import re
 import secrets
 import sqlite3
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -74,7 +75,7 @@ DEFAULT_DB = Path("data/climbing.db")
 #: pseudonyms cannot be linked back to people.
 DEFAULT_KEY = Path("data/.setter_key")
 
-#: Fields removed from boulder documents before storage: they identify people.
+#: Fields removed from boulder documents before storage, because they identify people.
 PERSONAL_FIELDS = frozenset(
     {
         "sentsList",
@@ -91,7 +92,7 @@ PERSONAL_FIELDS = frozenset(
     }
 )
 
-#: Fields removed from gym documents before storage: staff names and e-mails.
+#: Fields removed from gym documents before storage (staff names and e-mails).
 PERSONAL_GYM_FIELDS = frozenset({"managersEmails", "routeSetters"})
 
 SCHEMA = """
@@ -333,6 +334,40 @@ def upsert_gym(conn: sqlite3.Connection, gym: dict, fetched_at: str) -> None:
         )
 
 
+#: Boulder columns expected to grow over a boulder's life (not reported one by one).
+PROGRESS_FIELDS = ("sents_count", "flashes_count", "likes_count", "day7_sents_ratio")
+
+#: Boulder columns that change when a grade is revised or confirmed.
+GRADE_FIELDS = ("level", "sub_grade", "temp_grade", "points")
+
+#: Boulder columns that should never change once a boulder is open; a change is
+#: reported as an anomaly by :mod:`climbing.update`.
+STABLE_FIELDS = (
+    "gym",
+    "zone",
+    "number",
+    "initial_level",
+    "initial_sub_grade",
+    "created_at",
+    "hold_color",
+    "picture_id",
+    "route_type_names",
+)
+
+
+@dataclass
+class BoulderChange:
+    """What :func:`upsert_boulder` did to one boulder."""
+
+    status: str
+    """``"added"``, ``"updated"``, ``"closed"`` (taken down by this call) or
+    ``"frozen"`` (already closed in the database: left untouched)."""
+
+    changes: dict[str, tuple] = field(default_factory=dict)
+    """``column -> (old, new)`` for the columns of :data:`PROGRESS_FIELDS`,
+    :data:`GRADE_FIELDS` and :data:`STABLE_FIELDS` that changed."""
+
+
 def upsert_boulder(
     conn: sqlite3.Connection,
     boulder_id: str,
@@ -340,13 +375,23 @@ def upsert_boulder(
     gym: dict,
     fetched_at: str,
     setter_key: bytes | None = None,
-) -> None:
+) -> BoulderChange:
     """Insert or update a boulder, its styles and setters, and add a snapshot.
 
     ``first_seen`` is kept from the first insertion; ``last_seen`` is set to
     ``fetched_at``. Personal fields are removed from ``raw_json``. Setters are
     stored as pseudonyms (see above) only when ``setter_key`` is given.
+
+    A boulder already marked closed in the database is **frozen**: it is left
+    untouched and ``status == "frozen"`` is returned.
     """
+    cursor = conn.execute("SELECT * FROM boulders WHERE id = ?", (boulder_id,))
+    old_row = cursor.fetchone()
+    columns = [d[0] for d in cursor.description]
+    old = dict(zip(columns, old_row)) if old_row else None
+    if old and old["is_closed"]:
+        return BoulderChange("frozen")
+
     b = boulder_from_docs(boulder_id, doc, gym)
     clean = strip_fields(doc, PERSONAL_FIELDS)
     ext = picture_format(doc)
@@ -423,6 +468,11 @@ def upsert_boulder(
             row["is_closed"],
         ),
     )
+    if old is None:
+        return BoulderChange("added")
+    watched = PROGRESS_FIELDS + GRADE_FIELDS + STABLE_FIELDS
+    changes = {k: (old[k], row[k]) for k in watched if old[k] != row[k]}
+    return BoulderChange("closed" if row["is_closed"] else "updated", changes)
 
 
 def wall_profile_distribution(

@@ -9,4 +9,5 @@ One page per Python module of the ``climbing`` package.
    api/arkose_scrapper
    api/db
    api/pull
+   api/update
    api/wall_profiles

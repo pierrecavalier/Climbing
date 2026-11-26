@@ -20,6 +20,16 @@ uv run python -m climbing.pull
 Stores every open boulder of every Arkose bouldering gym in `data/climbing.db`
 (SQLite). Photos are not downloaded, only their URLs.
 
+## Weekly update
+
+```sh
+uv run python -m climbing.update
+```
+
+Adds new boulders, closes taken-down ones with their final values, updates the
+rest and writes a report to `logs/`. Backs up the database to `data/backups/`
+first. Scheduled every Monday with the Windows Task Scheduler.
+
 ## Example notebooks
 
 `examples/query_database.ipynb`: SQL query examples on the database. Open it in

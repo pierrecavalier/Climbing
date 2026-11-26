@@ -96,6 +96,22 @@ def fetch_open_boulders(gym_slug: str, expected: int | None = None) -> dict[str,
     }
 
 
+def fetch_boulders_by_id(ids: list[str], delay: float = 0.2) -> dict[str, dict]:
+    """Fetch boulders one by one by id, open or not, over a single connection.
+
+    Used for boulders that left the open list (probably taken down) to get
+    their final state. Ids that the server does not know are simply missing
+    from the result.
+    """
+    with DDPClient() as ddp:
+        for i, bid in enumerate(ids):
+            if i:
+                time.sleep(delay)
+            ddp.subscribe("_boulders.boulder", bid)
+    found = ddp.collections.get("boulders", {})
+    return {bid: found[bid] for bid in ids if bid in found}
+
+
 def pull(
     conn,
     gym_slugs: list[str] | None = None,

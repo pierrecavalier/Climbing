@@ -1,0 +1,191 @@
+"""Offline tests of the weekly update: two simulated weeks, no network."""
+
+import json
+
+from climbing import db
+from climbing.update import apply_update
+
+GYM = {
+    "slug": "arkose/test",
+    "name": "Arkose Test",
+    "labels": {"6": "rouge", "7": "noir"},
+    "holdsColors": {"6": "rouges"},
+    "zones": {"1": {"name": "1"}, "2": {"name": "2"}},
+    "zoneProfiles": {"1": [4], "2": [2, 13]},
+    "routeTypes": [],
+}
+
+
+def boulder(**over):
+    doc = {
+        "gym": "arkose/test",
+        "zone": 1,
+        "boulderNum": 5,
+        "label": 6,
+        "grade": "3",
+        "initialLabel": 6,
+        "initialGrade": "3",
+        "tempGrade": True,
+        "holdsColor": 6,
+        "sentsCount": 10,
+        "createdAt": {"$date": 1764000000000},
+        "picture": {"id": "pic"},
+    }
+    doc.update(over)
+    return doc
+
+
+def no_fetch(ids):
+    raise AssertionError(f"unexpected fetch of {ids}")
+
+
+WEEK1 = "2026-11-23T08:00:00+00:00"
+WEEK2 = "2026-11-30T08:00:00+00:00"
+
+
+def first_week(conn):
+    return apply_update(
+        conn,
+        [GYM],
+        {"arkose/test": {"a": boulder(), "b": boulder(zone=2)}},
+        no_fetch,
+        WEEK1,
+    )
+
+
+def test_first_run_adds_everything_and_watches_odd_walls():
+    conn = db.connect(":memory:")
+    report = first_week(conn)
+    assert [a["id"] for a in report.added] == ["a", "b"]
+    # Sector 2 carries code 13, still a hypothesis: listed in the watch list.
+    assert any("`b`" in w and "13" in w for w in report.watch)
+    assert not report.closed and not report.anomalies
+
+
+def test_progress_grade_revision_and_anomaly():
+    conn = db.connect(":memory:")
+    first_week(conn)
+    report = apply_update(
+        conn,
+        [GYM],
+        {
+            "arkose/test": {
+                "a": boulder(
+                    sentsCount=25, grade="4", tempGrade=False
+                ),  # sends + regrade
+                "b": boulder(zone=1),  # moved from sector 2 to 1: should never happen
+            }
+        },
+        no_fetch,
+        WEEK2,
+    )
+    assert report.progressed == 1 and report.new_sends == 15
+    assert report.grade_changes == [
+        {
+            "id": "a",
+            "gym_name": "Arkose Test",
+            "zone": 1,
+            "before": "rouge 3/5 (provisional)",
+            "after": "rouge 4/5",
+        }
+    ]
+    assert [(a["id"], a["field"], a["old"], a["new"]) for a in report.anomalies] == [
+        ("b", "zone", 2, 1)
+    ]
+
+
+def test_unlisted_boulder_is_closed_then_frozen():
+    conn = db.connect(":memory:")
+    first_week(conn)
+    final = boulder(isClosed=True, sentsCount=40, closedAt={"$date": 1764604800000})
+    fetched = []
+
+    def fetch(ids):
+        fetched.extend(ids)
+        return {"a": final}
+
+    report = apply_update(
+        conn, [GYM], {"arkose/test": {"b": boulder(zone=2)}}, fetch, WEEK2
+    )
+    assert fetched == ["a"]
+    assert [c["id"] for c in report.closed] == ["a"]
+    assert report.closed[0]["sends"] == 40 and report.closed[0]["days"] == "7"
+    row = conn.execute(
+        "SELECT is_closed, sents_count FROM boulders WHERE id='a'"
+    ).fetchone()
+    assert row == (1, 40)
+
+    # Week 3: even if "a" shows up again with other values, it stays frozen.
+    later = "2026-12-07T08:00:00+00:00"
+    report = apply_update(
+        conn,
+        [GYM],
+        {"arkose/test": {"a": boulder(sentsCount=999), "b": boulder(zone=2)}},
+        no_fetch,
+        later,
+    )
+    assert conn.execute("SELECT sents_count FROM boulders WHERE id='a'").fetchone() == (
+        40,
+    )
+    assert not report.added and not report.closed
+
+
+def test_unlisted_but_not_found_or_still_open():
+    conn = db.connect(":memory:")
+    first_week(conn)
+    report = apply_update(
+        conn,
+        [GYM],
+        {"arkose/test": {}},
+        lambda ids: {"b": boulder(zone=2)},  # "a" unknown, "b" still open
+        WEEK2,
+    )
+    reasons = {u["id"]: u["reason"] for u in report.unlisted}
+    assert "not found" in reasons["a"] and "still open" in reasons["b"]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM boulders WHERE is_closed=1"
+    ).fetchone() == (0,)
+
+
+def test_network_failure_on_unlisted_keeps_them_open():
+    conn = db.connect(":memory:")
+    first_week(conn)
+
+    def broken(ids):
+        raise OSError("no network")
+
+    report = apply_update(conn, [GYM], {"arkose/test": {}}, broken, WEEK2)
+    assert report.errors and not report.unlisted and not report.closed
+
+
+def test_gym_not_fetched_is_left_alone():
+    conn = db.connect(":memory:")
+    first_week(conn)
+    report = apply_update(conn, [GYM], {}, no_fetch, WEEK2)  # gym failed to load
+    assert not report.closed and not report.unlisted
+
+
+def test_girly_is_watched_and_report_renders():
+    conn = db.connect(":memory:")
+    report = apply_update(
+        conn, [GYM], {"arkose/test": {"a": boulder(girly=True)}}, no_fetch, WEEK1
+    )
+    assert any("girly" in w for w in report.watch)
+    md = report.to_markdown()
+    assert md.startswith("# Climbing database update, 2026-11-23 08:00 UTC")
+    assert "## Added (1)" in md and "## Closed (0)" in md
+    json.dumps(report.__dict__)  # plain data only
+
+
+def test_backup_keeps_the_newest(tmp_path):
+    from climbing.update import backup
+
+    src = tmp_path / "c.db"
+    db.connect(src).close()
+    folder = tmp_path / "backups"
+    for i in range(6):
+        (folder / f"climbing-2026-01-0{i}_0000.db").parent.mkdir(exist_ok=True)
+        (folder / f"climbing-2026-01-0{i}_0000.db").write_bytes(b"")
+    made = backup(src, folder, keep=4)
+    assert made.exists()
+    assert len(list(folder.glob("climbing-*.db"))) == 4
