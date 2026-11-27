@@ -155,7 +155,8 @@ None of these are committed (they are listed in ``.gitignore``):
        makes the next pull assign new, unrelated pseudonyms
    * - ``data/backups/climbing-<date>.db``
      - ``climbing-update``
-     - copy of the database taken before each update (last 4 kept)
+     - copy of the database taken before each update (the 2 newest and one
+       per week for 8 weeks are kept)
    * - ``logs/<date>_<time>.md``
      - ``climbing-update``
      - report of one update: added, closed, grade revisions, anomalies
