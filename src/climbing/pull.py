@@ -31,7 +31,10 @@ from __future__ import annotations
 
 import argparse
 import time
+from collections.abc import Callable
 from pathlib import Path
+
+from tqdm import tqdm
 
 from climbing import db
 from climbing.arkose_scrapper import DDPClient
@@ -74,13 +77,40 @@ def fetch_gyms() -> list[dict]:
     return select_gyms(list(ddp.collections.get("gyms", {}).values()))
 
 
-def fetch_open_boulders(gym_slug: str, expected: int | None = None) -> dict[str, dict]:
+def progress_bar(label: str, total: int | None, enabled: bool = True) -> tqdm:
+    """A progress bar counting boulders, with the rate in boulders per second.
+
+    Disabled bars (``enabled=False``) print nothing, so callers can always use
+    one (e.g. in tests or when the output is not a terminal).
+    """
+    return tqdm(
+        total=total,
+        desc=f"{label[:30]:30}",
+        unit=" boulders",
+        bar_format="{desc} |{bar:25}| {n_fmt:>4}/{total_fmt:<4} "
+        "[{elapsed}, {rate_fmt}]",
+        disable=not enabled,
+        leave=True,
+    )
+
+
+def fetch_open_boulders(
+    gym_slug: str,
+    expected: int | None = None,
+    on_boulder: Callable[[], object] | None = None,
+) -> dict[str, dict]:
     """Return ``{boulder_id: document}`` for all open boulders of a gym.
 
     ``expected`` (the gym's ``bouldersCounts``) sets the page size so that one
     request is enough; a margin covers boulders added in the meantime.
+    ``on_boulder()`` is called for each boulder as it arrives (progress bars).
     """
     limit = max(200, (expected or 0) + 50)
+
+    def added(collection: str) -> None:
+        if collection == "boulders" and on_boulder is not None:
+            on_boulder()
+
     with DDPClient() as ddp:
         ddp.subscribe(
             "_boulders.list",
@@ -88,6 +118,7 @@ def fetch_open_boulders(gym_slug: str, expected: int | None = None) -> dict[str,
             LIST_SORT,
             limit,
             None,
+            on_added=added,
         )
     return {
         bid: doc
@@ -96,18 +127,24 @@ def fetch_open_boulders(gym_slug: str, expected: int | None = None) -> dict[str,
     }
 
 
-def fetch_boulders_by_id(ids: list[str], delay: float = 0.2) -> dict[str, dict]:
+def fetch_boulders_by_id(
+    ids: list[str],
+    delay: float = 0.2,
+    on_boulder: Callable[[], object] | None = None,
+) -> dict[str, dict]:
     """Fetch boulders one by one by id, open or not, over a single connection.
 
     Used for boulders that left the open list (probably taken down) to get
     their final state. Ids that the server does not know are simply missing
-    from the result.
+    from the result. ``on_boulder()`` is called after each request.
     """
     with DDPClient() as ddp:
         for i, bid in enumerate(ids):
             if i:
                 time.sleep(delay)
             ddp.subscribe("_boulders.boulder", bid)
+            if on_boulder is not None:
+                on_boulder()
     found = ddp.collections.get("boulders", {})
     return {bid: found[bid] for bid in ids if bid in found}
 
@@ -118,10 +155,12 @@ def pull(
     delay: float = 3.0,
     log=print,
     setter_key: bytes | None = None,
+    progress: bool = False,
 ) -> dict[str, int]:
     """Fetch gyms and their open boulders into ``conn``; return boulders per gym.
 
     ``setter_key`` enables pseudonymous setters (see :mod:`climbing.db`).
+    ``progress`` shows one progress bar per gym instead of one line per gym.
     """
     fetched_at = db.now_utc()
     gyms = fetch_gyms()
@@ -135,13 +174,19 @@ def pull(
         if i:
             time.sleep(delay)
         expected = (gym.get("bouldersCounts") or {}).get("0")
-        boulders = fetch_open_boulders(gym["slug"], expected)
+        with progress_bar(gym["name"], expected, progress) as bar:
+            boulders = fetch_open_boulders(
+                gym["slug"], expected, on_boulder=lambda: bar.update(1)
+            )
+            bar.total = len(boulders)  # the count may differ slightly
+            bar.refresh()
         with conn:  # one transaction per gym
             db.upsert_gym(conn, gym, fetched_at)
             for bid, doc in boulders.items():
                 db.upsert_boulder(conn, bid, doc, gym, fetched_at, setter_key)
         counts[gym["slug"]] = len(boulders)
-        log(f"{gym['name']:32} {len(boulders):4} boulders (expected {expected})")
+        if not progress:
+            log(f"{gym['name']:32} {len(boulders):4} boulders (expected {expected})")
     return counts
 
 
@@ -167,7 +212,11 @@ def main() -> None:
 
     conn = db.connect(args.db)
     counts = pull(
-        conn, args.gym, args.delay, setter_key=db.load_or_create_key(args.key)
+        conn,
+        args.gym,
+        args.delay,
+        setter_key=db.load_or_create_key(args.key),
+        progress=True,
     )
     total = conn.execute("SELECT COUNT(*) FROM boulders").fetchone()[0]
     print(

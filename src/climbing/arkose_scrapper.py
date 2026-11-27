@@ -86,6 +86,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -140,14 +141,14 @@ class DDPClient:
         """Serialise ``msg`` to JSON and send it over the websocket."""
         self.ws.send(json.dumps(msg))
 
-    def _wait(self, predicate) -> dict:
+    def _wait(self, predicate, on_added: Callable[[str], None] | None = None) -> dict:
         """Read server messages until ``predicate(msg)`` is true.
 
         Every message read along the way is handled:
 
         - ``ping``: answer ``pong``, otherwise the server closes the connection;
         - ``added`` / ``changed``: a document was added or updated, store it in
-          ``self.collections``;
+          ``self.collections`` (and call ``on_added(collection)`` for ``added``);
         - ``nosub`` with an error: the subscription was refused, raise.
 
         Returns the message that satisfied ``predicate``.
@@ -160,17 +161,24 @@ class DDPClient:
             elif kind in ("added", "changed"):
                 docs = self.collections.setdefault(msg["collection"], {})
                 docs.setdefault(msg["id"], {}).update(msg.get("fields", {}))
+                if kind == "added" and on_added is not None:
+                    on_added(msg["collection"])
             elif kind == "nosub" and msg.get("error"):
                 raise RuntimeError(f"Subscription refused: {msg['error']}")
             if predicate(msg):
                 return msg
 
-    def subscribe(self, name: str, *params) -> None:
+    def subscribe(
+        self, name: str, *params, on_added: Callable[[str], None] | None = None
+    ) -> None:
         """Subscribe to publication ``name`` and wait for its initial data.
 
         The server first sends the documents (``added`` messages), then a
         ``ready`` message carrying our subscription id. At that point,
         ``self.collections`` holds everything the publication returns.
+
+        ``on_added(collection)`` is called for each document as it arrives,
+        e.g. to drive a progress bar.
 
         Example: ``subscribe("_gyms.info", "arkose/massy")``.
         """
@@ -181,7 +189,8 @@ class DDPClient:
             lambda m: (
                 (m.get("msg") == "ready" and sub_id in m.get("subs", []))
                 or (m.get("msg") == "nosub" and m.get("id") == sub_id)
-            )
+            ),
+            on_added,
         )
 
     def close(self) -> None:

@@ -8,6 +8,7 @@ dependencies = [
     "httpx>=0.29.0",
     "numpy>=2.5.5",
     "pandas>=3.1.1",
+    "tqdm>=4.70.1",
     "websockets>=17.4",
 ]
 
@@ -30,4 +31,5 @@ dev = [
     "ruff>=0.17.6",
     "sphinx>=9.1.1",
     "sphinxcontrib-mermaid>=2.1.1",
+    "types-tqdm>=4.70.0.20261122",
 ]

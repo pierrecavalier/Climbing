@@ -44,7 +44,12 @@ from pathlib import Path
 from websockets.exceptions import WebSocketException
 
 from climbing import db
-from climbing.pull import fetch_boulders_by_id, fetch_gyms, fetch_open_boulders
+from climbing.pull import (
+    fetch_boulders_by_id,
+    fetch_gyms,
+    fetch_open_boulders,
+    progress_bar,
+)
 from climbing.wall_profiles import WALL_PROFILES
 
 #: Errors that mean "Arkose could not be reached or refused a request".
@@ -71,6 +76,7 @@ class Report:
     grade_changes: list[dict] = field(default_factory=list)
     anomalies: list[dict] = field(default_factory=list)
     unlisted: list[dict] = field(default_factory=list)
+    confirmed: int = 0
     progressed: int = 0
     new_sends: int = 0
     watch: list[str] = field(default_factory=list)
@@ -87,9 +93,10 @@ class Report:
             f"| open boulders fetched | {self.open_fetched} |",
             f"| **added** | **{len(self.added)}** |",
             f"| **closed** | **{len(self.closed)}** |",
-            f"| grade revisions | {len(self.grade_changes)} |",
+            f"| provisional grades confirmed | {self.confirmed} |",
+            f"| grade changes (colour or sub-grade) | {len(self.grade_changes)} |",
             f"| boulders with new sends | {self.progressed} (+{self.new_sends} sends) |",
-            f"| unexpected changes | {len(self.anomalies)} |",
+            f"| boulders with unexpected changes | {len(self.anomalies)} |",
             f"| no longer listed, not closed | {len(self.unlisted)} |",
             f"| errors | {len(self.errors)} |",
             "",
@@ -120,7 +127,7 @@ class Report:
             ],
         )
         section(
-            "Grade revisions",
+            "Grade changes",
             [
                 f"- {g['gym_name']}, sector {g['zone']}: {g['before']} → "
                 f"**{g['after']}** (`{g['id']}`)"
@@ -130,7 +137,10 @@ class Report:
         section(
             "Unexpected changes",
             [
-                f"- {a['gym_name']} `{a['id']}`: {a['field']}: {a['old']!r} → {a['new']!r}"
+                f"- {a['gym_name']} `{a['id']}`: "
+                + ", ".join(
+                    f"{k} {old!r} → {new!r}" for k, (old, new) in a["fields"].items()
+                )
                 for a in self.anomalies
             ],
         )
@@ -142,10 +152,10 @@ class Report:
         return "\n".join(out) + "\n"
 
 
-def _grade(gym: dict, level, sub_grade, temp) -> str:
-    """Readable grade, e.g. ``"rouge 3/5 (provisional)"``."""
+def _grade(gym: dict, level, sub_grade) -> str:
+    """Readable grade, e.g. ``"rouge 3/5"``."""
     name = gym.get("labels", {}).get(str(level), f"level {level}")
-    return f"{name} {sub_grade}/5" + (" (provisional)" if temp else "")
+    return f"{name} {sub_grade}/5"
 
 
 def _days(start: str | None, end: str | None) -> str:
@@ -278,11 +288,9 @@ def _record(
                 "gym_name": name,
                 "zone": zone,
                 "initial": _grade(
-                    gym, doc.get("initialLabel"), doc.get("initialGrade"), False
+                    gym, doc.get("initialLabel"), doc.get("initialGrade")
                 ),
-                "final": _grade(
-                    gym, doc.get("label"), doc.get("grade"), doc.get("tempGrade")
-                ),
+                "final": _grade(gym, doc.get("label"), doc.get("grade")),
                 "sends": doc.get("sentsCount"),
                 "days": _days(
                     db.ejson_date(doc.get("createdAt")),
@@ -292,38 +300,29 @@ def _record(
         )
 
     ch = change.changes
-    if any(k in ch for k in ("level", "sub_grade", "temp_grade")):
-        old = {
-            k: ch[k][0] if k in ch else None
-            for k in ("level", "sub_grade", "temp_grade")
-        }
+    # A provisional grade becoming final is counted, not listed.
+    if "temp_grade" in ch and ch["temp_grade"][0] and not ch["temp_grade"][1]:
+        report.confirmed += 1
+    # Only an actual change of colour or sub-grade is listed.
+    if "level" in ch or "sub_grade" in ch:
         before = _grade(
             gym,
-            old["level"] if "level" in ch else doc.get("label"),
-            old["sub_grade"] if "sub_grade" in ch else doc.get("grade"),
-            old["temp_grade"] if "temp_grade" in ch else doc.get("tempGrade"),
+            ch["level"][0] if "level" in ch else doc.get("label"),
+            ch["sub_grade"][0] if "sub_grade" in ch else doc.get("grade"),
         )
-        after = _grade(gym, doc.get("label"), doc.get("grade"), doc.get("tempGrade"))
         report.grade_changes.append(
             {
                 "id": bid,
                 "gym_name": name,
                 "zone": zone,
                 "before": before,
-                "after": after,
+                "after": _grade(gym, doc.get("label"), doc.get("grade")),
             }
         )
-    for k in db.STABLE_FIELDS:
-        if k in ch:
-            report.anomalies.append(
-                {
-                    "id": bid,
-                    "gym_name": name,
-                    "field": k,
-                    "old": ch[k][0],
-                    "new": ch[k][1],
-                }
-            )
+    # Unexpected changes: one entry per boulder, listing every field that moved.
+    moved = {k: ch[k] for k in db.STABLE_FIELDS if k in ch}
+    if moved:
+        report.anomalies.append({"id": bid, "gym_name": name, "fields": moved})
     if "sents_count" in ch:
         old_s, new_s = ch["sents_count"]
         report.progressed += 1
@@ -336,10 +335,12 @@ def update(
     delay: float = 3.0,
     setter_key: bytes | None = None,
     log=print,
+    progress: bool = False,
 ) -> Report:
     """Fetch everything from Arkose and apply one update (network side).
 
     ``gyms`` can be passed if already fetched (see :func:`wait_for_network`).
+    ``progress`` shows progress bars instead of one line per gym.
     """
     fetched_at = db.now_utc()
     if gyms is None:
@@ -349,16 +350,26 @@ def update(
     for i, gym in enumerate(gyms):
         if i:
             time.sleep(delay)
+        expected = (gym.get("bouldersCounts") or {}).get("0")
         try:
-            expected = (gym.get("bouldersCounts") or {}).get("0")
-            open_by_gym[gym["slug"]] = fetch_open_boulders(gym["slug"], expected)
-            log(f"{gym['name']:32} {len(open_by_gym[gym['slug']]):4} open boulders")
+            with progress_bar(gym["name"], expected, progress) as bar:
+                docs = fetch_open_boulders(
+                    gym["slug"], expected, on_boulder=lambda: bar.update(1)
+                )
+                bar.total = len(docs)
+                bar.refresh()
+            open_by_gym[gym["slug"]] = docs
+            if not progress:
+                log(f"{gym['name']:32} {len(docs):4} open boulders")
         except NETWORK_ERRORS as e:  # skip this gym, keep the others
             errors.append(f"{gym['slug']}: {e}")
             log(f"{gym['name']:32} ERROR {e}")
-    report = apply_update(
-        conn, gyms, open_by_gym, fetch_boulders_by_id, fetched_at, setter_key
-    )
+
+    def fetch_closed(ids: list[str]) -> dict[str, dict]:
+        with progress_bar("Unlisted boulders (by id)", len(ids), progress) as bar:
+            return fetch_boulders_by_id(ids, on_boulder=lambda: bar.update(1))
+
+    report = apply_update(conn, gyms, open_by_gym, fetch_closed, fetched_at, setter_key)
     report.errors[:0] = errors
     return report
 
@@ -419,7 +430,9 @@ def main() -> None:
         gyms = wait_for_network()
         backup(args.db)
         conn = db.connect(args.db)
-        report = update(conn, gyms, args.delay, db.load_or_create_key(args.key))
+        report = update(
+            conn, gyms, args.delay, db.load_or_create_key(args.key), progress=True
+        )
     except Exception as e:  # noqa: BLE001 - always leave a report, whatever failed
         report_path.write_text(
             f"# Climbing database update, {stamp}\n\n**Failed:** {e}\n",

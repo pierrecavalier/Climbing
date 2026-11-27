@@ -80,18 +80,51 @@ def test_progress_grade_revision_and_anomaly():
         WEEK2,
     )
     assert report.progressed == 1 and report.new_sends == 15
+    assert report.confirmed == 1
     assert report.grade_changes == [
         {
             "id": "a",
             "gym_name": "Arkose Test",
             "zone": 1,
-            "before": "rouge 3/5 (provisional)",
+            "before": "rouge 3/5",
             "after": "rouge 4/5",
         }
     ]
-    assert [(a["id"], a["field"], a["old"], a["new"]) for a in report.anomalies] == [
-        ("b", "zone", 2, 1)
+    assert [(a["id"], a["fields"]) for a in report.anomalies] == [
+        ("b", {"zone": (2, 1)})
     ]
+    # The anomaly is reported but the database still takes the new value.
+    assert conn.execute("SELECT zone FROM boulders WHERE id='b'").fetchone() == (1,)
+
+
+def test_confirmation_without_change_is_counted_not_listed():
+    conn = db.connect(":memory:")
+    first_week(conn)
+    report = apply_update(
+        conn,
+        [GYM],
+        {"arkose/test": {"a": boulder(tempGrade=False), "b": boulder(zone=2)}},
+        no_fetch,
+        WEEK2,
+    )
+    assert report.confirmed == 1
+    assert report.grade_changes == []
+    assert "| provisional grades confirmed | 1 |" in report.to_markdown()
+
+
+def test_several_moved_fields_make_one_entry():
+    conn = db.connect(":memory:")
+    first_week(conn)
+    report = apply_update(
+        conn,
+        [GYM],
+        {"arkose/test": {"a": boulder(), "b": boulder(zone=1, boulderNum=9)}},
+        no_fetch,
+        WEEK2,
+    )
+    assert len(report.anomalies) == 1
+    assert report.anomalies[0]["fields"] == {"zone": (2, 1), "number": (5, 9)}
+    assert "zone 2 → 1, number 5 → 9" in report.to_markdown()
 
 
 def test_unlisted_boulder_is_closed_then_frozen():

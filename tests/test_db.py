@@ -34,6 +34,7 @@ BOULDER = {
     "routeTypes": [41, 2],
     "sentsCount": 10,
     "sentsList": ["user1", "user2"],
+    "challenges": [{"challengingId": "u1", "challengedId": "u2", "winnerId": "u1"}],
     "setterProfile": {"name": "Chris"},
     "routeSetter": ["Chris"],
     "createdAt": {"$date": 1764000000000},
@@ -65,7 +66,7 @@ def test_boulder_row_is_decoded():
 def test_personal_data_is_not_stored():
     conn = setup()
     raw = json.loads(conn.execute("SELECT raw_json FROM boulders").fetchone()[0])
-    assert {"sentsList", "setterProfile", "routeSetter"}.isdisjoint(raw)
+    assert {"sentsList", "setterProfile", "routeSetter", "challenges"}.isdisjoint(raw)
     assert raw["sentsCount"] == 10
     gym_raw = json.loads(conn.execute("SELECT raw_json FROM gyms").fetchone()[0])
     assert {"managersEmails", "routeSetters"}.isdisjoint(gym_raw)

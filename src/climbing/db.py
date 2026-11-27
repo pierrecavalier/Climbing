@@ -86,6 +86,7 @@ PERSONAL_FIELDS = frozenset(
         "followers",
         "commentsList",
         "reportsList",
+        "challenges",  # climber-vs-climber challenges, with their account ids
         "setterId",
         "setterProfile",
         "routeSetter",
