@@ -49,6 +49,8 @@ version  change
 1        initial schema (databases created before versioning)
 2        ``auto_sub_grade`` in ``boulders`` and ``snapshots``: the
          sub-grade suggested by Arkose's auto-grading
+3        photo size, hold frame (``crop_*``) and URLs of the
+         derived images in ``boulders`` (see :func:`picture_columns`)
 =======  ==========================================================
 
 .. rubric:: Route setters (pseudonymous)
@@ -174,6 +176,16 @@ CREATE TABLE IF NOT EXISTS boulders (
     picture_format      TEXT,
     picture_url         TEXT,           -- full resolution
     picture_url_800     TEXT,           -- 800 px wide
+    picture_width       INTEGER,        -- full-resolution width in px
+    picture_height      INTEGER,        -- full-resolution height in px
+    crop_x              REAL,           -- frame around one of the boulder's
+                                        -- holds, chosen by the setter: left
+                                        -- edge in % of the photo width
+    crop_y              REAL,           -- top edge in % of the photo height
+    crop_width          REAL,           -- in % of the photo width (always 20)
+    crop_height         REAL,           -- in % of the photo height
+    picture_zoom_url    TEXT,           -- 100 px thumbnail of the framed hold
+    picture_highlighted_url TEXT,       -- photo with the frame drawn on it
     raw_json            TEXT NOT NULL,  -- full boulder document, personal data removed
     first_seen          TEXT NOT NULL,  -- first pull that saw it
     last_seen           TEXT NOT NULL   -- last pull that saw it open
@@ -233,12 +245,29 @@ def _migrate_to_2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_to_3(conn: sqlite3.Connection) -> None:
+    """Store the photo size, the hold frame (``picture.crop``) and the URLs of
+    the derived images in their own columns."""
+    for col in PICTURE_COLUMNS:
+        kind = "TEXT" if col.endswith("_url") else "REAL"
+        if col in ("picture_width", "picture_height"):
+            kind = "INTEGER"
+        conn.execute(f"ALTER TABLE boulders ADD COLUMN {col} {kind}")
+    rows = conn.execute("SELECT id, raw_json FROM boulders").fetchall()
+    sets = ", ".join(f"{c} = :{c}" for c in PICTURE_COLUMNS)
+    conn.executemany(
+        f"UPDATE boulders SET {sets} WHERE id = :id",
+        [{"id": i, **picture_columns(json.loads(raw))} for i, raw in rows],
+    )
+
+
 #: Schema migrations: ``version -> (description, function)``. Each function
 #: brings a database from ``version - 1`` to ``version``. To change the schema:
 #: update :data:`SCHEMA` (for new databases) **and** add a migration here (for
 #: existing ones), then bump :data:`SCHEMA_VERSION`.
 MIGRATIONS = {
     2: ("store Arkose's suggested sub-grade (autoGrade)", _migrate_to_2),
+    3: ("photo size, hold frame and derived image URLs", _migrate_to_3),
 }
 
 #: Version of a database created from :data:`SCHEMA`.
@@ -358,6 +387,51 @@ def ejson_date(value) -> str | None:
 def strip_fields(doc: dict, fields: frozenset[str]) -> dict:
     """Return a copy of ``doc`` without the given top-level fields."""
     return {k: v for k, v in doc.items() if k not in fields}
+
+
+#: Columns of ``boulders`` filled by :func:`picture_columns`.
+PICTURE_COLUMNS = (
+    "picture_width",
+    "picture_height",
+    "crop_x",
+    "crop_y",
+    "crop_width",
+    "crop_height",
+    "picture_zoom_url",
+    "picture_highlighted_url",
+)
+
+
+def picture_columns(doc: dict) -> dict:
+    """Decode the ``picture`` object of a boulder document.
+
+    Arkose stores, besides the photo id, its width and ``ratio`` (width /
+    height), a ``crop`` frame around one of the boulder's holds (``x``, ``y``,
+    ``width``, ``height`` in % of the photo, origin at the top left) and the
+    ids of images derived from the photo: a thumbnail of the framed hold
+    (``zoom``, in ``bouldersZooms/``) and the photo with the frame drawn on it
+    (``highlighted``, in ``bouldersPicsHighlighted/``). Missing values give
+    ``None``.
+    """
+    pic = doc.get("picture") or {}
+    crop = pic.get("crop") or {}
+    ext = picture_format(doc)
+    width, ratio = pic.get("width"), pic.get("ratio")
+    height = round(width / ratio) if width and ratio else None
+
+    def url(folder: str, key: str) -> str | None:
+        return f"{S3_URL}/{folder}/{pic[key]}.{ext}" if pic.get(key) else None
+
+    return {
+        "picture_width": width,
+        "picture_height": height,
+        "crop_x": crop.get("x"),
+        "crop_y": crop.get("y"),
+        "crop_width": crop.get("width"),
+        "crop_height": crop.get("height"),
+        "picture_zoom_url": url("bouldersZooms", "zoom"),
+        "picture_highlighted_url": url("bouldersPicsHighlighted", "highlighted"),
+    }
 
 
 def _bool(value) -> int | None:
@@ -515,6 +589,7 @@ def upsert_boulder(
         "picture_url_800": (
             f"{S3_URL}/800/bouldersPics/{b.picture_id}.{ext}" if b.picture_id else None
         ),
+        **picture_columns(doc),
         "raw_json": json.dumps(clean, ensure_ascii=False),
         "first_seen": fetched_at,
         "last_seen": fetched_at,

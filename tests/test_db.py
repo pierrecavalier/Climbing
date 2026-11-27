@@ -39,8 +39,19 @@ BOULDER = {
     "setterProfile": {"name": "Chris"},
     "routeSetter": ["Chris"],
     "createdAt": {"$date": 1764000000000},
-    "picture": {"id": "pic123", "format": "webp"},
+    "picture": {
+        "id": "pic123",
+        "format": "webp",
+        "width": 1512,
+        "ratio": 0.75,
+        "crop": {"x": 6.5, "y": 55.5, "width": 20, "height": 15},
+        "zoom": "z1",
+        "highlighted": "h1",
+        "share": "s1",
+    },
 }
+
+S3 = "https://socialboulder.s3-eu-west-1.amazonaws.com"
 
 
 def setup():
@@ -108,6 +119,24 @@ def test_second_pull_updates_and_keeps_history():
     assert history == [(10, "3"), (25, "4")]
 
 
+def test_picture_size_frame_and_derived_images():
+    conn = setup()
+    row = conn.execute(
+        "SELECT picture_width, picture_height, crop_x, crop_y, crop_width, "
+        "crop_height, picture_zoom_url, picture_highlighted_url FROM boulders"
+    ).fetchone()
+    assert row == (
+        1512,
+        2016,
+        6.5,
+        55.5,
+        20,
+        15,
+        f"{S3}/bouldersZooms/z1.webp",
+        f"{S3}/bouldersPicsHighlighted/h1.webp",
+    )
+
+
 def test_boulder_without_picture():
     conn = db.connect(":memory:")
     db.upsert_gym(conn, GYM, "t")
@@ -115,6 +144,7 @@ def test_boulder_without_picture():
     assert conn.execute(
         "SELECT picture_url, picture_url_800 FROM boulders"
     ).fetchone() == (None, None)
+    assert db.picture_columns({"picture": None}) == dict.fromkeys(db.PICTURE_COLUMNS)
 
 
 KEY = b"test-key"
@@ -186,24 +216,30 @@ def test_new_database_is_at_latest_version():
     assert db.migrate(conn) == []
 
 
-def test_old_database_is_migrated_and_backfilled(tmp_path):
-    # Build a version-1 database: today's schema without auto_sub_grade, no version.
-    old_schema = "\n".join(
-        line
-        for line in db.SCHEMA.splitlines()
-        if "auto_sub_grade" not in line and "auto-grading, when it made one" not in line
-    )
-    assert "auto_sub_grade" not in old_schema
-    path = tmp_path / "old.db"
+def schema_without(columns: set[str]) -> str:
+    """Today's schema minus some columns (and their comment lines): an old schema."""
+    kept, dropping = [], False
+    for line in db.SCHEMA.splitlines():
+        words = line.split()
+        if words and words[0] in columns:
+            dropping = True
+        elif not (dropping and words and words[0] == "--"):
+            dropping = False
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def old_database(path, raw: dict):
+    """A version-1 database (no auto_sub_grade, no picture columns, no version)."""
     old = sqlite3.connect(path)
-    old.executescript(old_schema)
+    old.executescript(schema_without({"auto_sub_grade", *db.PICTURE_COLUMNS}))
     old.execute(
         "INSERT INTO gyms (slug, raw_json, fetched_at) VALUES ('arkose/test', '{}', 't')"
     )
     old.execute(
         "INSERT INTO boulders (id, gym, raw_json, first_seen, last_seen) "
         "VALUES ('b1', 'arkose/test', ?, 't1', 't2')",
-        (json.dumps({"autoGrade": "3"}),),
+        (json.dumps(raw),),
     )
     old.executemany(
         "INSERT INTO snapshots (boulder_id, fetched_at) VALUES ('b1', ?)",
@@ -212,6 +248,18 @@ def test_old_database_is_migrated_and_backfilled(tmp_path):
     old.commit()
     old.close()
 
+
+def test_old_schema_helper_drops_comment_lines():
+    text = schema_without({"auto_sub_grade", *db.PICTURE_COLUMNS})
+    assert "auto_sub_grade" not in text and "crop_" not in text
+    assert "auto-grading, when it made one" not in text
+    assert "Higher = easier" in text  # other comments kept
+
+
+def test_old_database_is_migrated_and_backfilled(tmp_path):
+    path = tmp_path / "old.db"
+    old_database(path, {"autoGrade": "3", "picture": BOULDER["picture"]})
+
     conn = db.connect(path)  # migrates on opening
     assert db.schema_version(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT auto_sub_grade FROM boulders").fetchone() == ("3",)
@@ -219,6 +267,10 @@ def test_old_database_is_migrated_and_backfilled(tmp_path):
     assert conn.execute(
         "SELECT fetched_at, auto_sub_grade FROM snapshots ORDER BY 1"
     ).fetchall() == [("t1", None), ("t2", "3")]
+    assert conn.execute(
+        "SELECT picture_width, picture_height, crop_x, crop_height, picture_zoom_url "
+        "FROM boulders"
+    ).fetchone() == (1512, 2016, 6.5, 15, f"{S3}/bouldersZooms/z1.webp")
     conn.close()
     assert db.migrate(db.connect(path)) == []  # nothing left to do
 
