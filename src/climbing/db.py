@@ -33,6 +33,24 @@ table                       content
   staff names or e-mails. Only aggregate counters are kept.
 - **Dates** are stored as ISO 8601 strings in UTC.
 
+.. rubric:: Schema versions and migrations
+
+The database records its schema version (``PRAGMA user_version``, see
+:func:`schema_version`). :func:`connect` creates a new database at the latest
+version, and upgrades an existing one by applying the missing
+:data:`MIGRATIONS` in order, each in its own transaction: a failed step leaves
+the database as it was. The data collected so far is irreplaceable, so the
+schema is never changed by hand: edit :data:`SCHEMA` for new databases, add a
+migration for existing ones, and add a test that migrates an old database.
+
+=======  ==========================================================
+version  change
+=======  ==========================================================
+1        initial schema (databases created before versioning)
+2        ``auto_sub_grade`` in ``boulders`` and ``snapshots``: the
+         sub-grade suggested by Arkose's auto-grading
+=======  ==========================================================
+
 .. rubric:: Route setters (pseudonymous)
 
 To compare how each setter grades (e.g. initial vs. final grade), boulders
@@ -138,6 +156,8 @@ CREATE TABLE IF NOT EXISTS boulders (
     initial_level       INTEGER,        -- level given by the setter
     initial_sub_grade   TEXT,           -- sub-grade given by the setter
     temp_grade          INTEGER,        -- 1 while the grade is provisional
+    auto_sub_grade      TEXT,           -- sub-grade suggested by Arkose's
+                                        -- auto-grading, when it made one
     hold_color          TEXT,           -- actual colour of the holds
     route_type_names    TEXT,           -- JSON list of readable styles
     sents_count         INTEGER,        -- climbers who logged a send
@@ -172,6 +192,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     level           INTEGER,
     sub_grade       TEXT,
     temp_grade      INTEGER,
+    auto_sub_grade  TEXT,               -- auto-grading suggestion at that time
     sents_count     INTEGER,
     flashes_count   INTEGER,
     likes_count     INTEGER,
@@ -194,8 +215,69 @@ LEFT JOIN zones z ON z.gym = b.gym AND z.zone = b.zone;
 """
 
 
+def _migrate_to_2(conn: sqlite3.Connection) -> None:
+    """Store Arkose's suggested sub-grade (``autoGrade``) in its own column."""
+    conn.execute("ALTER TABLE boulders ADD COLUMN auto_sub_grade TEXT")
+    conn.execute("ALTER TABLE snapshots ADD COLUMN auto_sub_grade TEXT")
+    conn.execute(
+        "UPDATE boulders SET auto_sub_grade = json_extract(raw_json, '$.autoGrade')"
+    )
+    # Only the latest snapshot of each boulder matches the stored raw_json.
+    conn.execute(
+        """
+        UPDATE snapshots SET auto_sub_grade = (
+            SELECT b.auto_sub_grade FROM boulders b WHERE b.id = snapshots.boulder_id)
+        WHERE fetched_at = (
+            SELECT b.last_seen FROM boulders b WHERE b.id = snapshots.boulder_id)
+        """
+    )
+
+
+#: Schema migrations: ``version -> (description, function)``. Each function
+#: brings a database from ``version - 1`` to ``version``. To change the schema:
+#: update :data:`SCHEMA` (for new databases) **and** add a migration here (for
+#: existing ones), then bump :data:`SCHEMA_VERSION`.
+MIGRATIONS = {
+    2: ("store Arkose's suggested sub-grade (autoGrade)", _migrate_to_2),
+}
+
+#: Version of a database created from :data:`SCHEMA`.
+SCHEMA_VERSION = max(MIGRATIONS)
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    """Schema version stored in the database (``PRAGMA user_version``).
+
+    Databases created before versioning existed report 0; they are version 1.
+    """
+    return conn.execute("PRAGMA user_version").fetchone()[0] or 1
+
+
+def migrate(conn: sqlite3.Connection) -> list[int]:
+    """Apply the missing migrations, oldest first; return the versions applied.
+
+    Each migration runs in its own transaction together with the version bump:
+    if it fails, the database is left exactly as it was before that step.
+    """
+    applied = []
+    for version in sorted(v for v in MIGRATIONS if v > schema_version(conn)):
+        conn.execute("BEGIN")
+        try:
+            MIGRATIONS[version][1](conn)
+            conn.execute(f"PRAGMA user_version = {int(version)}")
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
+        applied.append(version)
+    return applied
+
+
 def connect(path: Path | str = DEFAULT_DB) -> sqlite3.Connection:
-    """Open (and create if needed) the database, with the schema applied.
+    """Open the database, creating it or migrating it to the latest schema.
+
+    - a new database is created from :data:`SCHEMA` at :data:`SCHEMA_VERSION`;
+    - an existing one gets the missing :data:`MIGRATIONS` (see :func:`migrate`).
 
     Use ``":memory:"`` for a throwaway in-memory database (handy in tests).
     """
@@ -203,7 +285,15 @@ def connect(path: Path | str = DEFAULT_DB) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(SCHEMA)
+    is_new = not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1"
+    ).fetchone()
+    if is_new:
+        conn.executescript(SCHEMA)
+        conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+    else:
+        migrate(conn)
+        conn.executescript(SCHEMA)  # adds brand-new tables, indexes or views
     return conn
 
 
@@ -338,8 +428,9 @@ def upsert_gym(conn: sqlite3.Connection, gym: dict, fetched_at: str) -> None:
 #: Boulder columns expected to grow over a boulder's life (not reported one by one).
 PROGRESS_FIELDS = ("sents_count", "flashes_count", "likes_count", "day7_sents_ratio")
 
-#: Boulder columns that change when a grade is revised or confirmed.
-GRADE_FIELDS = ("level", "sub_grade", "temp_grade", "points")
+#: Boulder columns that change when a grade is revised or confirmed, or when
+#: Arkose's auto-grading makes or changes its suggestion.
+GRADE_FIELDS = ("level", "sub_grade", "temp_grade", "points", "auto_sub_grade")
 
 #: Boulder columns that should never change once a boulder is open; a change is
 #: reported as an anomaly by :mod:`climbing.update`.
@@ -408,6 +499,7 @@ def upsert_boulder(
         "initial_level": doc.get("initialLabel"),
         "initial_sub_grade": doc.get("initialGrade"),
         "temp_grade": _bool(doc.get("tempGrade")),
+        "auto_sub_grade": doc.get("autoGrade"),
         "hold_color": b.hold_color,
         "route_type_names": json.dumps(b.route_type_names, ensure_ascii=False),
         "sents_count": doc.get("sentsCount"),
@@ -454,8 +546,9 @@ def upsert_boulder(
     conn.execute(
         """
         INSERT OR REPLACE INTO snapshots (boulder_id, fetched_at, level, sub_grade,
-            temp_grade, sents_count, flashes_count, likes_count, is_closed)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            temp_grade, auto_sub_grade, sents_count, flashes_count, likes_count,
+            is_closed)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             boulder_id,
@@ -463,6 +556,7 @@ def upsert_boulder(
             row["level"],
             row["sub_grade"],
             row["temp_grade"],
+            row["auto_sub_grade"],
             row["sents_count"],
             row["flashes_count"],
             row["likes_count"],

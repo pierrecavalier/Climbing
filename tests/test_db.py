@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 from climbing import db
 
@@ -177,3 +178,65 @@ def test_rst_tables_describe_every_column():
     assert "3 (jaune) to 8 (violet)" in text
     # A comment spread over several lines is joined.
     assert "Higher = easier" in db.column_comments()[("boulders", "day7_sents_ratio")]
+
+
+def test_new_database_is_at_latest_version():
+    conn = db.connect(":memory:")
+    assert db.schema_version(conn) == db.SCHEMA_VERSION
+    assert db.migrate(conn) == []
+
+
+def test_old_database_is_migrated_and_backfilled(tmp_path):
+    # Build a version-1 database: today's schema without auto_sub_grade, no version.
+    old_schema = "\n".join(
+        line
+        for line in db.SCHEMA.splitlines()
+        if "auto_sub_grade" not in line and "auto-grading, when it made one" not in line
+    )
+    assert "auto_sub_grade" not in old_schema
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(old_schema)
+    old.execute(
+        "INSERT INTO gyms (slug, raw_json, fetched_at) VALUES ('arkose/test', '{}', 't')"
+    )
+    old.execute(
+        "INSERT INTO boulders (id, gym, raw_json, first_seen, last_seen) "
+        "VALUES ('b1', 'arkose/test', ?, 't1', 't2')",
+        (json.dumps({"autoGrade": "3"}),),
+    )
+    old.executemany(
+        "INSERT INTO snapshots (boulder_id, fetched_at) VALUES ('b1', ?)",
+        [("t1",), ("t2",)],
+    )
+    old.commit()
+    old.close()
+
+    conn = db.connect(path)  # migrates on opening
+    assert db.schema_version(conn) == db.SCHEMA_VERSION
+    assert conn.execute("SELECT auto_sub_grade FROM boulders").fetchone() == ("3",)
+    # Only the latest snapshot matches the stored document.
+    assert conn.execute(
+        "SELECT fetched_at, auto_sub_grade FROM snapshots ORDER BY 1"
+    ).fetchall() == [("t1", None), ("t2", "3")]
+    conn.close()
+    assert db.migrate(db.connect(path)) == []  # nothing left to do
+
+
+def test_failed_migration_leaves_database_untouched(tmp_path, monkeypatch):
+    path = tmp_path / "c.db"
+    conn = db.connect(path)
+    conn.execute("PRAGMA user_version = 1")  # pretend migration 2 is pending
+
+    def broken(c):
+        c.execute("ALTER TABLE gyms ADD COLUMN half_done TEXT")
+        raise RuntimeError("boom")
+
+    monkeypatch.setitem(db.MIGRATIONS, 2, ("broken", broken))
+    try:
+        db.migrate(conn)
+    except RuntimeError:
+        pass
+    assert db.schema_version(conn) == 1
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(gyms)")]
+    assert "half_done" not in cols

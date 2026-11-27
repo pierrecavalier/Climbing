@@ -88,6 +88,7 @@ def test_progress_grade_revision_and_anomaly():
             "zone": 1,
             "before": "rouge 3/5",
             "after": "rouge 4/5",
+            "suggested": None,
         }
     ]
     assert [(a["id"], a["fields"]) for a in report.anomalies] == [
@@ -222,3 +223,29 @@ def test_backup_keeps_the_newest(tmp_path):
     made = backup(src, folder, keep=4)
     assert made.exists()
     assert len(list(folder.glob("climbing-*.db"))) == 4
+
+
+def test_auto_grading_suggestion_is_stored_and_reported():
+    conn = db.connect(":memory:")
+    first_week(conn)
+    report = apply_update(
+        conn,
+        [GYM],
+        {
+            "arkose/test": {
+                "a": boulder(grade="4", tempGrade=False, autoGrade="4"),
+                "b": boulder(zone=2),
+            }
+        },
+        no_fetch,
+        WEEK2,
+    )
+    assert report.auto_suggestions == 1
+    assert report.grade_changes[0]["suggested"] == "4"
+    assert "(auto-grading suggested 4/5)" in report.to_markdown()
+    assert conn.execute(
+        "SELECT auto_sub_grade FROM boulders WHERE id='a'"
+    ).fetchone() == ("4",)
+    assert conn.execute(
+        "SELECT fetched_at, auto_sub_grade FROM snapshots WHERE boulder_id='a' ORDER BY 1"
+    ).fetchall() == [(WEEK1, None), (WEEK2, "4")]

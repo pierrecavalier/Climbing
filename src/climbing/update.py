@@ -77,6 +77,7 @@ class Report:
     anomalies: list[dict] = field(default_factory=list)
     unlisted: list[dict] = field(default_factory=list)
     confirmed: int = 0
+    auto_suggestions: int = 0
     progressed: int = 0
     new_sends: int = 0
     watch: list[str] = field(default_factory=list)
@@ -95,6 +96,7 @@ class Report:
             f"| **closed** | **{len(self.closed)}** |",
             f"| provisional grades confirmed | {self.confirmed} |",
             f"| grade changes (colour or sub-grade) | {len(self.grade_changes)} |",
+            f"| new or changed auto-grading suggestions | {self.auto_suggestions} |",
             f"| boulders with new sends | {self.progressed} (+{self.new_sends} sends) |",
             f"| boulders with unexpected changes | {len(self.anomalies)} |",
             f"| no longer listed, not closed | {len(self.unlisted)} |",
@@ -130,7 +132,13 @@ class Report:
             "Grade changes",
             [
                 f"- {g['gym_name']}, sector {g['zone']}: {g['before']} → "
-                f"**{g['after']}** (`{g['id']}`)"
+                f"**{g['after']}**"
+                + (
+                    f" (auto-grading suggested {g['suggested']}/5)"
+                    if g["suggested"]
+                    else ""
+                )
+                + f" (`{g['id']}`)"
                 for g in self.grade_changes
             ],
         )
@@ -300,6 +308,8 @@ def _record(
         )
 
     ch = change.changes
+    if ch.get("auto_sub_grade", (None, None))[1] is not None:
+        report.auto_suggestions += 1
     # A provisional grade becoming final is counted, not listed.
     if "temp_grade" in ch and ch["temp_grade"][0] and not ch["temp_grade"][1]:
         report.confirmed += 1
@@ -317,6 +327,7 @@ def _record(
                 "zone": zone,
                 "before": before,
                 "after": _grade(gym, doc.get("label"), doc.get("grade")),
+                "suggested": doc.get("autoGrade"),
             }
         )
     # Unexpected changes: one entry per boulder, listing every field that moved.
