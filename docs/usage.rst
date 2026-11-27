@@ -70,12 +70,23 @@ Adds new boulders, closes and freezes the ones taken down (with their final
 values, fetched by id), updates the others, and writes a Markdown report to
 ``logs/<date>_<time>.md``: boulders added and closed, grade revisions,
 unexpected changes, a watch list and errors. The database is backed up to
-``data/backups/`` first (the last 4 copies are kept). See
-:mod:`climbing.update`.
+``data/backups/`` first (one copy per week is kept). A Windows notification
+appears when the report needs a look. See :mod:`climbing.update`.
 
 It is meant to run every Monday through the Windows Task Scheduler, with
 "run as soon as possible after a missed start", so it runs at the next logon
 if the computer was off.
+
+Baseline: grades without photos
+-------------------------------
+
+.. code-block:: sh
+
+   uv run python -m climbing.baseline
+
+Prints how well the sub-grade within a level can be predicted without photos
+(constant, styles and wall profile, setter's grade, auto-grading): the scores a
+photo model has to beat. See :mod:`climbing.baseline`.
 
 Example notebooks
 -----------------
