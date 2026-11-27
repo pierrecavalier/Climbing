@@ -25,7 +25,11 @@ What one run does:
    report is written to ``logs/`` (Markdown: readable as text, rendered by
    VS Code), with a "watch list" for things worth a look: a boulder flagged
    ``girly``, or new boulders on a wall whose profile code is unknown or only
-   a hypothesis.
+   a hypothesis;
+6. if the report needs a look (errors, unexpected changes, watch list, gym
+   configuration changes, unlisted boulders) or the run failed, a **Windows
+   notification** says so; clicking it opens the report (:func:`notify`,
+   disabled with ``--no-notify``).
 
 The logic (:func:`apply_update`) is separated from the network (:func:`update`)
 so it can be tested offline.
@@ -34,13 +38,16 @@ so it can be tested offline.
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
+import subprocess
 import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from websockets.exceptions import WebSocketException
 
@@ -472,6 +479,71 @@ def wait_for_network(attempts: int = 10, pause: float = 30.0, log=print) -> list
     return []
 
 
+def attention(report: Report) -> list[str]:
+    """What in a report deserves a notification, e.g. ``["2 errors"]``.
+
+    Errors, unexpected changes, the watch list, gym configuration changes and
+    boulders that left the list without being closed. Empty for a normal week.
+    """
+    counts = [
+        (len(report.errors), "error"),
+        (len(report.anomalies), "unexpected change"),
+        (len(report.watch), "watch-list item"),
+        (len(report.gym_changes), "gym configuration change"),
+        (len(report.unlisted), "unlisted boulder"),
+    ]
+    return [f"{n} {what}{'s' if n > 1 else ''}" for n, what in counts if n]
+
+
+#: AppUserModelID the notifications are shown under: Windows PowerShell's, which
+#: is registered on every Windows, so no setup is needed.
+TOAST_APP_ID = (
+    r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+)
+
+_TOAST_SCRIPT = """
+$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml($env:CLIMBING_TOAST_XML)
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:CLIMBING_TOAST_APP).Show($toast)
+"""
+
+
+def notify(title: str, text: str, open_path: Path | None = None) -> bool:
+    """Show a Windows notification; clicking it opens ``open_path``.
+
+    Uses the WinRT toast API through PowerShell, so it needs no extra package.
+    Never raises: returns ``False`` if the notification could not be shown
+    (other OS, PowerShell missing…), so the update itself never fails for it.
+    """
+    if sys.platform != "win32":
+        return False
+    launch = (
+        f' activationType="protocol" launch="{escape(open_path.resolve().as_uri())}"'
+        if open_path
+        else ""
+    )
+    xml = (
+        f"<toast{launch}><visual><binding template='ToastGeneric'>"
+        f"<text>{escape(title)}</text><text>{escape(text)}</text>"
+        "</binding></visual></toast>"
+    )
+    env = {**os.environ, "CLIMBING_TOAST_XML": xml, "CLIMBING_TOAST_APP": TOAST_APP_ID}
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _TOAST_SCRIPT],
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def main() -> None:
     """Command-line entry point."""
     parser = argparse.ArgumentParser(
@@ -483,6 +555,12 @@ def main() -> None:
         "--logs", type=Path, default=DEFAULT_LOG_DIR, help="report folder"
     )
     parser.add_argument("--delay", type=float, default=3.0, help="seconds between gyms")
+    parser.add_argument(
+        "--no-notify",
+        action="store_true",
+        help="no Windows notification (by default, one is shown when the report "
+        "needs a look)",
+    )
     args = parser.parse_args()
 
     args.logs.mkdir(parents=True, exist_ok=True)
@@ -501,13 +579,25 @@ def main() -> None:
             encoding="utf-8",
         )
         print(f"Update failed: {e} (see {report_path})")
+        if not args.no_notify:
+            notify("Climbing update failed", str(e)[:200], report_path)
         sys.exit(1)
     report_path.write_text(report.to_markdown(), encoding="utf-8")
-    print(
-        f"\n{len(report.added)} added, {len(report.closed)} closed, "
-        f"{len(report.grade_changes)} grade revisions, {len(report.anomalies)} "
-        f"unexpected changes, {len(report.errors)} errors. Report: {report_path}"
+    summary = (
+        f"{len(report.added)} added, {len(report.closed)} closed, "
+        f"{len(report.grade_changes)} grade revisions"
     )
+    print(
+        f"\n{summary}, {len(report.anomalies)} unexpected changes, "
+        f"{len(report.errors)} errors. Report: {report_path}"
+    )
+    needs_look = attention(report)
+    if needs_look and not args.no_notify:
+        notify(
+            "Climbing update: " + ", ".join(needs_look),
+            f"{summary}. Click to open the report.",
+            report_path,
+        )
     sys.exit(1 if report.errors else 0)
 
 

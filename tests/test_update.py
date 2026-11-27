@@ -322,3 +322,48 @@ def test_route_types_are_compared_by_code():
         'routeTypes: code 2 ["Haut du corps"] → ["Bras"]'
     ]
     assert db.gym_changes(old, {"routeTypes": old["routeTypes"][::-1]}) == []
+
+
+def test_attention_lists_what_needs_a_look():
+    from climbing.update import Report, attention
+
+    report = Report(started_at=WEEK1)
+    assert attention(report) == []  # a normal week: no notification
+    report.added = [{}] * 30
+    report.closed = [{}] * 5
+    assert attention(report) == []
+    report.errors = ["boom", "bang"]
+    report.watch = ["girly"]
+    assert attention(report) == ["2 errors", "1 watch-list item"]
+
+
+def test_notify_builds_a_clickable_toast(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+
+    from climbing import update
+
+    calls = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(kw["env"]))
+    report = tmp_path / "r & d.md"
+    assert update.notify("Errors <2>", "text", report)
+    xml = calls[0]["CLIMBING_TOAST_XML"]
+    assert "<text>Errors &lt;2&gt;</text>" in xml
+    assert 'launch="file:///' in xml and "r%20%26%20d.md" in xml
+
+
+def test_notify_never_raises(monkeypatch):
+    import subprocess
+    import sys
+
+    from climbing import update
+
+    def broken(*a, **kw):
+        raise subprocess.TimeoutExpired("powershell", 30)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "run", broken)
+    assert update.notify("t", "x") is False
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert update.notify("t", "x") is False
