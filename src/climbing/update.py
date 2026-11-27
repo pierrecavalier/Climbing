@@ -7,7 +7,8 @@ Usage::
 What one run does:
 
 1. fetches every Arkose bouldering gym and its **open** boulders
-   (:mod:`climbing.pull`);
+   (:mod:`climbing.pull`); a gym that fails is retried after the others, up
+   to :data:`GYM_RETRIES` times (:func:`fetch_all_open`);
 2. **new boulders** are added to the database;
 3. boulders that are **open in the database but no longer listed** are fetched
    one by one by id: if Arkose says they are closed, their final values are
@@ -88,6 +89,7 @@ class Report:
     anomalies: list[dict] = field(default_factory=list)
     unlisted: list[dict] = field(default_factory=list)
     gym_changes: list[dict] = field(default_factory=list)
+    retried: list[str] = field(default_factory=list)
     confirmed: int = 0
     auto_suggestions: int = 0
     progressed: int = 0
@@ -114,6 +116,7 @@ class Report:
             f"| no longer listed, not closed | {len(self.unlisted)} |",
             f"| gyms with configuration changes | {len(self.gym_changes)} |",
             f"| errors | {len(self.errors)} |",
+            f"| gyms fetched only on a retry | {', '.join(self.retried) or 0} |",
             "",
         ]
 
@@ -383,33 +386,90 @@ def update(
     fetched_at = db.now_utc()
     if gyms is None:
         gyms = fetch_gyms()
-    open_by_gym: dict[str, dict[str, dict]] = {}
-    errors = []
-    for i, gym in enumerate(gyms):
-        if i:
-            time.sleep(delay)
+
+    def fetch_gym(gym: dict) -> dict[str, dict]:
         expected = (gym.get("bouldersCounts") or {}).get("0")
-        try:
-            with progress_bar(gym["name"], expected, progress) as bar:
-                docs = fetch_open_boulders(
-                    gym["slug"], expected, on_boulder=lambda: bar.update(1)
-                )
-                bar.total = len(docs)
-                bar.refresh()
-            open_by_gym[gym["slug"]] = docs
-            if not progress:
-                log(f"{gym['name']:32} {len(docs):4} open boulders")
-        except NETWORK_ERRORS as e:  # skip this gym, keep the others
-            errors.append(f"{gym['slug']}: {e}")
-            log(f"{gym['name']:32} ERROR {e}")
+        with progress_bar(gym["name"], expected, progress) as bar:
+            docs = fetch_open_boulders(
+                gym["slug"], expected, on_boulder=lambda: bar.update(1)
+            )
+            bar.total = len(docs)
+            bar.refresh()
+        if not progress:
+            log(f"{gym['name']:32} {len(docs):4} open boulders")
+        return docs
+
+    open_by_gym, errors, retried = fetch_all_open(gyms, fetch_gym, delay, log=log)
 
     def fetch_closed(ids: list[str]) -> dict[str, dict]:
-        with progress_bar("Unlisted boulders (by id)", len(ids), progress) as bar:
-            return fetch_boulders_by_id(ids, on_boulder=lambda: bar.update(1))
+        def once() -> dict[str, dict]:
+            with progress_bar("Unlisted boulders (by id)", len(ids), progress) as bar:
+                return fetch_boulders_by_id(ids, on_boulder=lambda: bar.update(1))
+
+        try:
+            return once()
+        except NETWORK_ERRORS as e:  # one more try, then apply_update reports it
+            log(f"unlisted boulders: {e}, retrying in {RETRY_PAUSE:.0f} s")
+            time.sleep(RETRY_PAUSE)
+            return once()
 
     report = apply_update(conn, gyms, open_by_gym, fetch_closed, fetched_at, setter_key)
     report.errors[:0] = errors
+    report.retried = retried
     return report
+
+
+#: Extra rounds for gyms whose boulders could not be fetched, and the pause
+#: before each round (a network glitch or a busy server usually passes).
+GYM_RETRIES = 2
+RETRY_PAUSE = 60.0
+
+
+def fetch_all_open(
+    gyms: list[dict],
+    fetch_gym: Callable[[dict], dict[str, dict]],
+    delay: float = 3.0,
+    retries: int = GYM_RETRIES,
+    pause: float = RETRY_PAUSE,
+    log=print,
+    sleep: Callable[[float], object] = time.sleep,
+) -> tuple[dict[str, dict[str, dict]], list[str], list[str]]:
+    """Fetch the open boulders of every gym, retrying the gyms that failed.
+
+    Failed gyms are retried after all the others, up to ``retries`` more
+    rounds, ``pause`` seconds apart. A gym that still fails is left out:
+    :func:`apply_update` leaves its boulders alone until next week.
+
+    Returns ``(open_by_gym, errors, retried)``: the boulders of each fetched
+    gym, one error per gym that failed every attempt, and the names of the
+    gyms that only succeeded on a retry.
+    """
+    open_by_gym: dict[str, dict[str, dict]] = {}
+    last_error: dict[str, Exception] = {}
+    pending = list(gyms)
+    for attempt in range(1 + retries):
+        if attempt:
+            log(f"retrying {len(pending)} gym(s) in {pause:.0f} s")
+            sleep(pause)
+        failed = []
+        for i, gym in enumerate(pending):
+            if i:
+                sleep(delay)
+            try:
+                open_by_gym[gym["slug"]] = fetch_gym(gym)
+            except NETWORK_ERRORS as e:  # skip this gym for now, keep the others
+                log(f"{gym['name']:32} ERROR {e}")
+                last_error[gym["slug"]] = e
+                failed.append(gym)
+        pending = failed
+        if not pending:
+            break
+    errors = [
+        f"{g['slug']}: {last_error[g['slug']]} ({1 + retries} attempts)"
+        for g in pending
+    ]
+    retried = [g["name"] for g in gyms if g["slug"] in last_error and g not in pending]
+    return open_by_gym, errors, retried
 
 
 def backups_to_delete(

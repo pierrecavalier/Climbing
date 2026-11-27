@@ -367,3 +367,53 @@ def test_notify_never_raises(monkeypatch):
     assert update.notify("t", "x") is False
     monkeypatch.setattr(sys, "platform", "linux")
     assert update.notify("t", "x") is False
+
+
+def test_failed_gyms_are_retried_after_the_others():
+    from climbing.update import fetch_all_open
+
+    gyms = [{"slug": s, "name": s.upper()} for s in ("a", "b", "c")]
+    calls, pauses = [], []
+    failures = {"b": 1, "c": 5}  # b fails once, c always
+
+    def fetch(gym):
+        calls.append(gym["slug"])
+        if failures.get(gym["slug"], 0) > 0:
+            failures[gym["slug"]] -= 1
+            raise OSError("connection reset")
+        return {f"{gym['slug']}1": {}}
+
+    open_by_gym, errors, retried = fetch_all_open(
+        gyms,
+        fetch,
+        delay=3,
+        retries=2,
+        pause=60,
+        log=lambda m: None,
+        sleep=pauses.append,
+    )
+    assert calls == ["a", "b", "c", "b", "c", "c"]  # retries come after the others
+    assert set(open_by_gym) == {"a", "b"}
+    assert retried == ["B"]
+    assert errors == ["c: connection reset (3 attempts)"]
+    assert pauses.count(60) == 2
+
+
+def test_no_retry_when_everything_works():
+    from climbing.update import fetch_all_open
+
+    pauses = []
+    _, errors, retried = fetch_all_open(
+        [{"slug": "a", "name": "A"}],
+        lambda g: {},
+        sleep=pauses.append,
+        log=lambda m: None,
+    )
+    assert errors == [] and retried == [] and pauses == []
+
+
+def test_retried_gyms_appear_in_the_report():
+    from climbing.update import Report
+
+    report = Report(started_at=WEEK1, retried=["Arkose Massy"])
+    assert "| gyms fetched only on a retry | Arkose Massy |" in report.to_markdown()
