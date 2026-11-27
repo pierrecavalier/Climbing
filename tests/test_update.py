@@ -211,18 +211,42 @@ def test_girly_is_watched_and_report_renders():
     json.dumps(report.__dict__)  # plain data only
 
 
-def test_backup_keeps_the_newest(tmp_path):
-    from climbing.update import backup
+def test_backup_rotation_keeps_one_per_week(tmp_path):
+    from climbing.update import backup, backups_to_delete
 
+    # Mondays of 10 weeks, plus extra manual runs in the last week.
+    weekly = [
+        f"climbing-2026-{d}_0800.db"
+        for d in (
+            "09-21",
+            "09-28",
+            "10-05",
+            "10-12",
+            "10-19",
+            "10-26",
+            "11-02",
+            "11-09",
+            "11-16",
+            "11-23",
+        )
+    ]
+    manual = ["climbing-2026-11-24_1000.db", "climbing-2026-11-25_1000.db"]
+    names = weekly + manual + ["climbing.backup-2026-11-27.db", "notes.txt"]
+    deleted = backups_to_delete(names, recent=2, weeks=8)
+    # The two oldest weeks go; manual runs don't push weeks out.
+    assert deleted == weekly[:2]
+
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    for name in names:
+        (folder / name).write_bytes(b"")
     src = tmp_path / "c.db"
     db.connect(src).close()
-    folder = tmp_path / "backups"
-    for i in range(6):
-        (folder / f"climbing-2026-01-0{i}_0000.db").parent.mkdir(exist_ok=True)
-        (folder / f"climbing-2026-01-0{i}_0000.db").write_bytes(b"")
-    made = backup(src, folder, keep=4)
-    assert made.exists()
-    assert len(list(folder.glob("climbing-*.db"))) == 4
+    made = backup(src, folder)
+    assert made is not None and made.exists()
+    left = {p.name for p in folder.iterdir()}
+    assert made.name in left and "climbing.backup-2026-11-27.db" in left
+    assert not set(weekly[:2]) & left
 
 
 def test_auto_grading_suggestion_is_stored_and_reported():

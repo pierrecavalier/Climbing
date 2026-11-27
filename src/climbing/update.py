@@ -20,7 +20,8 @@ What one run does:
    - grade revisions: listed;
    - changes to fields that should never change: listed as anomalies;
 
-5. the database is backed up first (``data/backups/``, last 4 kept), then a
+5. the database is backed up first (``data/backups/``, one per week kept, see
+   :func:`backups_to_delete`), then a
    report is written to ``logs/`` (Markdown: readable as text, rendered by
    VS Code), with a "watch list" for things worth a look: a boulder flagged
    ``girly``, or new boulders on a wall whose profile code is unknown or only
@@ -57,7 +58,10 @@ NETWORK_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
 
 #: Backups of the database taken before each run, and how many to keep.
 BACKUP_DIR = Path("data/backups")
-BACKUPS_KEPT = 4
+#: Backup rotation: the newest :data:`BACKUPS_RECENT` copies are kept, plus
+#: the first copy of each of the last :data:`BACKUPS_WEEKS` weeks.
+BACKUPS_RECENT = 2
+BACKUPS_WEEKS = 8
 
 #: Default folder for the reports, git-ignored because they contain Arkose data.
 DEFAULT_LOG_DIR = Path("logs")
@@ -401,10 +405,41 @@ def update(
     return report
 
 
-def backup(
-    db_path: Path, backup_dir: Path = BACKUP_DIR, keep: int = BACKUPS_KEPT
-) -> Path | None:
-    """Copy the database before an update, keeping only the ``keep`` newest copies.
+def backups_to_delete(
+    names: list[str], recent: int = BACKUPS_RECENT, weeks: int = BACKUPS_WEEKS
+) -> list[str]:
+    """Choose which backups to delete, from their file names.
+
+    Keeps the ``recent`` newest copies (a manual run that goes wrong can be
+    undone) and, for each of the last ``weeks`` ISO weeks that have a backup,
+    the **first** copy of the week: the state before that week's update. So
+    running the update by hand several times cannot push older weeks out.
+    Names that are not ``climbing-YYYY-MM-DD_HHMM.db`` are left alone.
+
+    >>> names = ["climbing-2026-11-23_0800.db", "climbing-2026-11-27_1049.db",
+    ...          "climbing-2026-11-27_1110.db", "climbing-2026-11-27_1426.db"]
+    >>> backups_to_delete(names, recent=2, weeks=8)
+    ['climbing-2026-11-27_1049.db']
+    """
+    dated = []
+    for name in names:
+        try:
+            when = datetime.strptime(name, "climbing-%Y-%m-%d_%H%M.db")
+        except ValueError:
+            continue
+        dated.append((when, name))
+    dated.sort()
+    keep = {name for _, name in dated[-recent:]} if recent > 0 else set()
+    first_of_week: dict[tuple[int, int], str] = {}
+    for when, name in dated:
+        first_of_week.setdefault(when.isocalendar()[:2], name)
+    keep.update(first_of_week[w] for w in sorted(first_of_week)[-weeks:])
+    return [name for _, name in dated if name not in keep]
+
+
+def backup(db_path: Path, backup_dir: Path = BACKUP_DIR) -> Path | None:
+    """Copy the database before an update, then rotate the copies
+    (:func:`backups_to_delete`).
 
     Uses SQLite's backup API, which gives a consistent copy even if the file
     is open elsewhere.
@@ -419,8 +454,8 @@ def backup(
     finally:
         src.close()
         dst.close()
-    for old in sorted(backup_dir.glob("climbing-*.db"))[:-keep]:
-        old.unlink()
+    for name in backups_to_delete([p.name for p in backup_dir.glob("climbing-*.db")]):
+        (backup_dir / name).unlink()
     return target
 
 
