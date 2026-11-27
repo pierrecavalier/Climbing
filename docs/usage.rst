@@ -91,10 +91,17 @@ photo model has to beat. See :mod:`climbing.analysis.baseline`.
 Example notebooks
 -----------------
 
-The ``examples/`` folder holds Jupyter notebooks. ``query_database.ipynb``
-walks through SQL queries on the database, from counting boulders to JSON
-fields, history and pseudonymous setters. Open it in VS Code and pick the
-``.venv`` kernel, or run:
+The ``examples/`` folder holds Jupyter notebooks:
+
+- ``query_database.ipynb`` walks through SQL queries on the database, from
+  counting boulders to JSON fields, history and pseudonymous setters;
+- ``grade_model_without_photos.ipynb`` trains models that predict the confirmed sub-grade
+  without photos (the scores of :mod:`climbing.analysis.baseline`, and a model
+  that also uses the setter's grade and auto-grading), saves the best one to
+  ``data/models/`` and predicts the grade of boulders still graded
+  provisionally.
+
+Open them in VS Code and pick the ``.venv`` kernel, or run:
 
 .. code-block:: sh
 
@@ -157,6 +164,9 @@ None of these are committed (they are listed in ``.gitignore``):
      - ``climbing-update``
      - copy of the database taken before each update (the 2 newest and one
        per week for 8 weeks are kept)
+   * - ``data/models/sub_grade_at_opening.joblib``
+     - ``examples/grade_model_without_photos.ipynb``
+     - trained grade model and its input columns (load with ``joblib.load``)
    * - ``logs/<date>_<time>.md``
      - ``climbing-update``
      - report of one update: added, closed, grade revisions, anomalies

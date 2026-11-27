@@ -32,8 +32,12 @@ first. Scheduled every Monday with the Windows Task Scheduler.
 
 ## Example notebooks
 
-`examples/query_database.ipynb`: SQL query examples on the database. Open it in
-VS Code (kernel: `.venv`). Outputs are stripped automatically on commit (nbstripout git filter; after a fresh clone run `uv run nbstripout --install` once).
+- `examples/query_database.ipynb`: SQL query examples on the database.
+- `examples/grade_model_without_photos.ipynb`: trains grade models without photos, saves the
+  best one to `data/models/` and predicts the grade of provisionally graded
+  boulders.
+
+Open them in VS Code (kernel: `.venv`). Outputs are stripped automatically on commit (nbstripout git filter; after a fresh clone run `uv run nbstripout --install` once).
 
 ## Fetch a single boulder
 

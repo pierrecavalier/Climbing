@@ -41,7 +41,7 @@ mermaid_height = "700px"
 
 DOCS_DIR = Path(__file__).parent
 GENERATED_DIR = DOCS_DIR / "_generated"
-DB_PATH = DOCS_DIR.parent / "data" / "climbing.database.db"
+DB_PATH = DOCS_DIR.parent / "data" / "climbing.db"
 
 
 def _write_wall_profiles_table() -> None:
