@@ -131,7 +131,7 @@ def rst_table(
     ----------
     distribution
         Optional ``code -> (gyms, sectors)`` counts, e.g. from
-        :func:`climbing.db.wall_profile_distribution`. When given, the table
+        :func:`climbing.database.db.wall_profile_distribution`. When given, the table
         gets "gyms" and "sectors" columns, and codes seen in the data but
         missing from :data:`WALL_PROFILES` are listed as unknown.
     n_gyms, n_sectors

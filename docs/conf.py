@@ -35,21 +35,21 @@ mermaid_d3_zoom = True
 mermaid_height = "700px"
 
 # -- Generated content -------------------------------------------------------
-# The wall-profile table (from climbing.wall_profiles.WALL_PROFILES) and the
-# database diagram (from climbing.db.SCHEMA) are rendered
+# The wall-profile table (from climbing.arkose.wall_profiles.WALL_PROFILES) and the
+# database diagram (from climbing.database.db.SCHEMA) are rendered
 # at every build; the table gets usage counts from the local database if any.
 
 DOCS_DIR = Path(__file__).parent
 GENERATED_DIR = DOCS_DIR / "_generated"
-DB_PATH = DOCS_DIR.parent / "data" / "climbing.db"
+DB_PATH = DOCS_DIR.parent / "data" / "climbing.database.db"
 
 
 def _write_wall_profiles_table() -> None:
-    from climbing.wall_profiles import rst_table
+    from climbing.arkose.wall_profiles import rst_table
 
     distribution = n_gyms = n_sectors = None
     if DB_PATH.exists():
-        from climbing.db import connect, wall_profile_distribution
+        from climbing.database.db import connect, wall_profile_distribution
 
         conn = connect(DB_PATH)
         try:
@@ -64,7 +64,7 @@ def _write_wall_profiles_table() -> None:
 
 def _write_db_schema() -> None:
     """Database diagram, generated from the SQL schema itself."""
-    from climbing.db import connect, mermaid_er, rst_tables
+    from climbing.database.db import connect, mermaid_er, rst_tables
 
     conn = connect(":memory:")
     try:

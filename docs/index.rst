@@ -5,7 +5,7 @@ Assess the grade of an indoor boulder from a photo.
 
 The project collects photos of boulders together with their grades, then
 trains a machine-learning model on them. The first data source is the Arkose+
-app (see :mod:`climbing.arkose_scrapper`).
+app (see :mod:`climbing.arkose.boulder`).
 
 .. toctree::
    :maxdepth: 2

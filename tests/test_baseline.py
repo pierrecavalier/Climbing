@@ -5,7 +5,8 @@ import json
 import numpy as np
 import pandas as pd
 
-from climbing import baseline, db
+from climbing.analysis import baseline
+from climbing.database import db
 
 
 def synthetic(n=200, seed=0):

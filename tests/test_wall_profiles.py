@@ -1,4 +1,4 @@
-from climbing.wall_profiles import (
+from climbing.arkose.wall_profiles import (
     CONFIDENCE_LEVELS,
     WALL_PROFILES,
     rst_table,

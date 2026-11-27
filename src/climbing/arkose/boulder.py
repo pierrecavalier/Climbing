@@ -1,16 +1,13 @@
-"""Fetch a boulder's photo and grade from the Arkose+ app (plus.arkose.com).
+"""Decode Arkose boulder documents: grade, styles, wall, photo.
 
 .. rubric:: How it works
 
-plus.arkose.com is a Meteor app. The data (boulders, gyms…) is not in the
-page's HTML: it travels over a websocket, using Meteor's DDP protocol. This
-script:
-
-1. opens a websocket to the Meteor server (:data:`WS_URL`);
-2. subscribes to two Meteor "publications": the gym info and the boulder;
-3. receives the matching JSON documents (from Arkose's MongoDB database);
-4. downloads the boulder photo, stored in a public Amazon S3 bucket;
-5. writes ``<id>.jpg`` (or ``.webp``) and ``<id>.json`` to the output directory.
+The documents come from the Arkose+ server (:mod:`climbing.arkose.client`).
+:func:`boulder_from_docs` turns a boulder document and its gym's
+configuration into a readable :class:`Boulder`. Run as a script, the module
+fetches one boulder from its app URL (:func:`fetch_boulder`), downloads its
+photo from the public Amazon S3 bucket (:data:`S3_URL`) and writes
+``<id>.jpg`` (or ``.webp``) and ``<id>.json`` to the output directory.
 
 .. rubric:: Arkose grading system
 
@@ -66,14 +63,14 @@ turns the codes into readable labels, like the app does.
 
 Each gym also gives every sector a list of wall-profile codes
 (``zoneProfiles``). Arkose does not say what they mean; the inferred meanings
-live in :mod:`climbing.wall_profiles` and are documented on the
+live in :mod:`climbing.arkose.wall_profiles` and are documented on the
 :doc:`wall_profiles` page.
 
 .. rubric:: Usage
 
 .. code-block:: sh
 
-    uv run python -m climbing.arkose_scrapper "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
+    uv run climbing-boulder "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
 
 .. warning::
 
@@ -86,124 +83,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import httpx
-from websockets.sync.client import connect
 
-from climbing.wall_profiles import wall_profile_names
-
-#: Websocket endpoint of the Meteor server (``wss`` = websocket over TLS).
-WS_URL = "wss://plus.arkose.com/websocket"
+from climbing.arkose.client import DDPClient
+from climbing.arkose.wall_profiles import wall_profile_names
 
 #: Root of the public Amazon S3 bucket holding the photos.
 S3_URL = "https://socialboulder.s3-eu-west-1.amazonaws.com"
-
-
-class DDPClient:
-    """Minimal, synchronous client for DDP (Meteor's protocol).
-
-    It can connect, subscribe to publications and collect the documents it
-    receives. It does not handle authentication or method calls.
-
-    Attributes
-    ----------
-    collections : dict[str, dict[str, dict]]
-        Local copy of the received documents, keyed by collection then by id:
-        ``collections["boulders"]["YGfdwnp7…"] -> {fields…}``.
-
-    Example
-    -------
-    >>> with DDPClient() as ddp:
-    ...     ddp.subscribe("_boulders.boulder", "YGfdwnp7WHNhNGKQp")
-    >>> ddp.collections["boulders"]["YGfdwnp7WHNhNGKQp"]["label"]
-    8
-    """
-
-    def __init__(self, url: str = WS_URL, timeout: float = 20.0):
-        """Open the websocket and perform the DDP handshake.
-
-        ``timeout`` (seconds) applies to opening the connection and to waiting
-        for each message.
-        """
-        self.ws = connect(url, open_timeout=timeout, legacy=True)
-        self.timeout = timeout
-        self.collections: dict[str, dict[str, dict]] = {}
-        self._next_id = 0  # counter used to number our subscriptions
-        # Mandatory first message: announce the protocol version.
-        # The server answers {"msg": "connected", "session": "..."}.
-        self._send({"msg": "connect", "version": "1", "support": ["1"]})
-        self._wait(lambda m: m.get("msg") == "connected")
-
-    def _send(self, msg: dict) -> None:
-        """Serialise ``msg`` to JSON and send it over the websocket."""
-        self.ws.send(json.dumps(msg))
-
-    def _wait(self, predicate, on_added: Callable[[str], None] | None = None) -> dict:
-        """Read server messages until ``predicate(msg)`` is true.
-
-        Every message read along the way is handled:
-
-        - ``ping``: answer ``pong``, otherwise the server closes the connection;
-        - ``added`` / ``changed``: a document was added or updated, store it in
-          ``self.collections`` (and call ``on_added(collection)`` for ``added``);
-        - ``nosub`` with an error: the subscription was refused, raise.
-
-        Returns the message that satisfied ``predicate``.
-        """
-        while True:
-            msg = json.loads(self.ws.recv(timeout=self.timeout))
-            kind = msg.get("msg")
-            if kind == "ping":
-                self._send({"msg": "pong", "id": msg.get("id")})
-            elif kind in ("added", "changed"):
-                docs = self.collections.setdefault(msg["collection"], {})
-                docs.setdefault(msg["id"], {}).update(msg.get("fields", {}))
-                if kind == "added" and on_added is not None:
-                    on_added(msg["collection"])
-            elif kind == "nosub" and msg.get("error"):
-                raise RuntimeError(f"Subscription refused: {msg['error']}")
-            if predicate(msg):
-                return msg
-
-    def subscribe(
-        self, name: str, *params, on_added: Callable[[str], None] | None = None
-    ) -> None:
-        """Subscribe to publication ``name`` and wait for its initial data.
-
-        The server first sends the documents (``added`` messages), then a
-        ``ready`` message carrying our subscription id. At that point,
-        ``self.collections`` holds everything the publication returns.
-
-        ``on_added(collection)`` is called for each document as it arrives,
-        e.g. to drive a progress bar.
-
-        Example: ``subscribe("_gyms.info", "arkose/massy")``.
-        """
-        self._next_id += 1
-        sub_id = str(self._next_id)
-        self._send({"msg": "sub", "id": sub_id, "name": name, "params": list(params)})
-        self._wait(
-            lambda m: (
-                (m.get("msg") == "ready" and sub_id in m.get("subs", []))
-                or (m.get("msg") == "nosub" and m.get("id") == sub_id)
-            ),
-            on_added,
-        )
-
-    def close(self) -> None:
-        """Close the websocket."""
-        self.ws.close()
-
-    # Allows "with DDPClient() as ddp: …": the connection is closed
-    # automatically when the block exits, even on error.
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
 
 
 @dataclass
@@ -285,7 +174,7 @@ class Boulder:
 
     wall_profile_names: list[str]
     """Readable wall profiles, translated by
-    :func:`~climbing.wall_profiles.wall_profile_names`.
+    :func:`~climbing.arkose.wall_profiles.wall_profile_names`.
 
     The meanings are **inferred**, not provided by Arkose: hypotheses end with
     ``" ?"`` and unknown codes appear as ``"#<code>"``. E.g. ``["fort dévers"]``.
@@ -517,6 +406,6 @@ def main() -> None:
 
 
 # Runs only when the file is executed directly
-# (python -m climbing.arkose_scrapper …), not when it is imported.
+# (python -m climbing.arkose.boulder …), not when it is imported.
 if __name__ == "__main__":
     main()

@@ -17,10 +17,10 @@ Pull all boulders into the database
 
 .. code-block:: sh
 
-   uv run python -m climbing.pull                       # every Arkose bouldering gym
-   uv run python -m climbing.pull --gym arkose/didot    # a single gym
+   uv run climbing-pull                       # every Arkose bouldering gym
+   uv run climbing-pull --gym arkose/didot    # a single gym
 
-This stores every open boulder in ``data/climbing.db`` (see :mod:`climbing.db`
+This stores every open boulder in ``data/climbing.db`` (see :mod:`climbing.database.db`
 for the tables). Photos are not downloaded, only their URLs. Run it again
 later (e.g. weekly) to add new boulders and record how grades and send counts
 evolve.
@@ -35,7 +35,7 @@ Query it from Python:
    df = pd.read_sql("SELECT * FROM boulders_full", conn)
 
    # Boulders with a confirmed grade and a photo, ready for learning
-   # (final = 1: taken down, grade frozen). See climbing.db.
+   # (final = 1: taken down, grade frozen). See climbing.database.db.
    train = pd.read_sql("SELECT * FROM training_set", conn)
 
 How often each (pseudonymous) setter's grade was revised up or down, comparing
@@ -56,7 +56,7 @@ the confirmed grade with the setter's initial grade:
    GROUP BY s.setter HAVING boulders >= 20
    ORDER BY share_graded_down DESC;
 
-Setters are pseudonyms (see :mod:`climbing.db`): keep per-setter results
+Setters are pseudonyms (see :mod:`climbing.database.db`): keep per-setter results
 private.
 
 Weekly update
@@ -64,14 +64,14 @@ Weekly update
 
 .. code-block:: sh
 
-   uv run python -m climbing.update
+   uv run climbing-update
 
 Adds new boulders, closes and freezes the ones taken down (with their final
 values, fetched by id), updates the others, and writes a Markdown report to
 ``logs/<date>_<time>.md``: boulders added and closed, grade revisions,
 unexpected changes, a watch list and errors. The database is backed up to
 ``data/backups/`` first (one copy per week is kept). A Windows notification
-appears when the report needs a look. See :mod:`climbing.update`.
+appears when the report needs a look. See :mod:`climbing.database.update`.
 
 It is meant to run every Monday through the Windows Task Scheduler, with
 "run as soon as possible after a missed start", so it runs at the next logon
@@ -82,11 +82,11 @@ Baseline: grades without photos
 
 .. code-block:: sh
 
-   uv run python -m climbing.baseline
+   uv run climbing-baseline
 
 Prints how well the sub-grade within a level can be predicted without photos
 (constant, styles and wall profile, setter's grade, auto-grading): the scores a
-photo model has to beat. See :mod:`climbing.baseline`.
+photo model has to beat. See :mod:`climbing.analysis.baseline`.
 
 Example notebooks
 -----------------
@@ -110,13 +110,13 @@ Fetch a single boulder
 
 .. code-block:: sh
 
-   uv run python -m climbing.arkose_scrapper "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
+   uv run climbing-boulder "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
 
 This writes two files to ``data/raw/``:
 
 - ``<id>.jpg`` or ``<id>.webp``: the full-resolution photo of the wall;
 - ``<id>.json``: the boulder's metadata and grade (see
-  :class:`climbing.arkose_scrapper.Boulder`).
+  :class:`climbing.arkose.boulder.Boulder`).
 
 .. note::
 
@@ -146,29 +146,29 @@ None of these are committed (they are listed in ``.gitignore``):
      - written by
      - content
    * - ``data/climbing.db``
-     - ``python -m climbing.pull``
+     - ``climbing-pull``
      - SQLite database: gyms, sectors, style catalog, boulders and their
-       history (see :mod:`climbing.db`). Personal data is stripped.
+       history (see :mod:`climbing.database.db`). Personal data is stripped.
    * - ``data/.setter_key``
-     - ``python -m climbing.pull`` (first run)
+     - ``climbing-pull`` (first run)
      - secret key behind the setter pseudonyms. Keep it private; deleting it
        makes the next pull assign new, unrelated pseudonyms
    * - ``data/backups/climbing-<date>.db``
-     - ``python -m climbing.update``
+     - ``climbing-update``
      - copy of the database taken before each update (last 4 kept)
    * - ``logs/<date>_<time>.md``
-     - ``python -m climbing.update``
+     - ``climbing-update``
      - report of one update: added, closed, grade revisions, anomalies
    * - ``data/raw/<id>.jpg`` / ``.webp``
-     - ``python -m climbing.arkose_scrapper``
+     - ``climbing-boulder``
      - full-resolution photo of one boulder's wall
    * - ``data/raw/<id>.json``
-     - ``python -m climbing.arkose_scrapper``
-     - that boulder's metadata (:class:`~climbing.arkose_scrapper.Boulder`)
+     - ``climbing-boulder``
+     - that boulder's metadata (:class:`~climbing.arkose.boulder.Boulder`)
    * - ``docs/_generated/wall_profiles_table.rst``
      - ``sphinx-build`` (via ``docs/conf.py``)
-     - the :doc:`api/wall_profiles` table, rendered from
-       :data:`~climbing.wall_profiles.WALL_PROFILES` and the database
+     - the :doc:`api/arkose/wall_profiles` table, rendered from
+       :data:`~climbing.arkose.wall_profiles.WALL_PROFILES` and the database
    * - ``docs/_build/html/``
      - ``sphinx-build``
      - this documentation as a website

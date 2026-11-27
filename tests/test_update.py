@@ -2,8 +2,8 @@
 
 import json
 
-from climbing import db
-from climbing.update import apply_update
+from climbing.database import db
+from climbing.database.update import apply_update
 
 GYM = {
     "slug": "arkose/test",
@@ -212,7 +212,7 @@ def test_girly_is_watched_and_report_renders():
 
 
 def test_backup_rotation_keeps_one_per_week(tmp_path):
-    from climbing.update import backup, backups_to_delete
+    from climbing.database.update import backup, backups_to_delete
 
     # Mondays of 10 weeks, plus extra manual runs in the last week.
     weekly = [
@@ -325,7 +325,7 @@ def test_route_types_are_compared_by_code():
 
 
 def test_attention_lists_what_needs_a_look():
-    from climbing.update import Report, attention
+    from climbing.database.update import Report, attention
 
     report = Report(started_at=WEEK1)
     assert attention(report) == []  # a normal week: no notification
@@ -341,7 +341,7 @@ def test_notify_builds_a_clickable_toast(monkeypatch, tmp_path):
     import subprocess
     import sys
 
-    from climbing import update
+    from climbing.database import update
 
     calls = []
     monkeypatch.setattr(sys, "platform", "win32")
@@ -357,7 +357,7 @@ def test_notify_never_raises(monkeypatch):
     import subprocess
     import sys
 
-    from climbing import update
+    from climbing.database import update
 
     def broken(*a, **kw):
         raise subprocess.TimeoutExpired("powershell", 30)
@@ -370,7 +370,7 @@ def test_notify_never_raises(monkeypatch):
 
 
 def test_failed_gyms_are_retried_after_the_others():
-    from climbing.update import fetch_all_open
+    from climbing.database.update import fetch_all_open
 
     gyms = [{"slug": s, "name": s.upper()} for s in ("a", "b", "c")]
     calls, pauses = [], []
@@ -400,7 +400,7 @@ def test_failed_gyms_are_retried_after_the_others():
 
 
 def test_no_retry_when_everything_works():
-    from climbing.update import fetch_all_open
+    from climbing.database.update import fetch_all_open
 
     pauses = []
     _, errors, retried = fetch_all_open(
@@ -413,7 +413,7 @@ def test_no_retry_when_everything_works():
 
 
 def test_retried_gyms_appear_in_the_report():
-    from climbing.update import Report
+    from climbing.database.update import Report
 
     report = Report(started_at=WEEK1, retried=["Arkose Massy"])
     assert "| gyms fetched only on a retry | Arkose Massy |" in report.to_markdown()

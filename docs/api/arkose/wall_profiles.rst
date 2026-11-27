@@ -1,18 +1,18 @@
-climbing.wall_profiles
-======================
+climbing.arkose.wall_profiles
+=============================
 
 Every Arkose gym gives each sector a list of wall-profile codes
 (``zoneProfiles``), e.g. ``[4, 7]``. Arkose does not publish what they mean.
-The meanings below are **inferred**: see :mod:`climbing.wall_profiles` for how.
+The meanings below are **inferred**: see :mod:`climbing.arkose.wall_profiles` for how.
 
-The table is generated from :data:`climbing.wall_profiles.WALL_PROFILES` when
+The table is generated from :data:`climbing.arkose.wall_profiles.WALL_PROFILES` when
 the documentation is built, so it never drifts from the code. If a local
 database (``data/climbing.db``) exists, the "gyms" and "sectors" columns count
 where each code is used, and codes found in the data but not yet decoded show
 up as *unknown*. A sector can carry several codes, so the percentages do not
 add up to 100 %. Hypotheses are marked with "?".
 
-.. include:: ../_generated/wall_profiles_table.rst
+.. include:: ../../_generated/wall_profiles_table.rst
 
 Global angle codes, local shape codes
 -------------------------------------
@@ -36,4 +36,4 @@ rarely revisited. So:
 API
 ---
 
-.. automodule:: climbing.wall_profiles
+.. automodule:: climbing.arkose.wall_profiles

@@ -1,7 +1,7 @@
 import json
 import sqlite3
 
-from climbing import db
+from climbing.database import db
 
 GYM = {
     "slug": "arkose/test",

@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run python -m climbing.baseline          # prints a Markdown table
+    uv run climbing-baseline          # prints a Markdown table
 
 .. rubric:: What is predicted
 
@@ -45,14 +45,14 @@ import pandas as pd
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import GroupKFold, cross_val_predict
 
-from climbing import db
+from climbing.database import db
 
 #: Regularisation of the ridge regression (chosen by hand, not critical).
 RIDGE_ALPHA = 3.0
 
 
 def load(conn: sqlite3.Connection) -> pd.DataFrame:
-    """The ``training_set`` view (see :mod:`climbing.db`), plus the target
+    """The ``training_set`` view (see :mod:`climbing.database.db`), plus the target
     column ``sub``."""
     df = pd.read_sql("SELECT * FROM training_set", conn)
     df["sub"] = df["grade_score"] - (df["level"] - 3) * 5

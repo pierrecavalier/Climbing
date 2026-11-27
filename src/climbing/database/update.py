@@ -2,20 +2,20 @@
 
 Usage::
 
-    uv run python -m climbing.update            # writes logs/<date>_<time>.md
+    uv run climbing-update            # writes logs/<date>_<time>.md
 
 What one run does:
 
 1. fetches every Arkose bouldering gym and its **open** boulders
-   (:mod:`climbing.pull`); a gym that fails is retried after the others, up
+   (:mod:`climbing.database.pull`); a gym that fails is retried after the others, up
    to :data:`GYM_RETRIES` times (:func:`fetch_all_open`);
 2. **new boulders** are added to the database;
 3. boulders that are **open in the database but no longer listed** are fetched
    one by one by id: if Arkose says they are closed, their final values are
    stored and they become **frozen** (never updated again);
 4. **other open boulders** are updated and each change is classified
-   (:data:`climbing.db.PROGRESS_FIELDS`, :data:`~climbing.db.GRADE_FIELDS`,
-   :data:`~climbing.db.STABLE_FIELDS`):
+   (:data:`climbing.database.db.PROGRESS_FIELDS`, :data:`~climbing.database.db.GRADE_FIELDS`,
+   :data:`~climbing.database.db.STABLE_FIELDS`):
 
    - progress (sends, flashes, likes, 7-day score): counted, not listed;
    - grade revisions: listed;
@@ -50,19 +50,15 @@ from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from websockets.exceptions import WebSocketException
-
-from climbing import db
-from climbing.pull import (
+from climbing.arkose.client import (
+    NETWORK_ERRORS,
     fetch_boulders_by_id,
     fetch_gyms,
     fetch_open_boulders,
-    progress_bar,
 )
-from climbing.wall_profiles import WALL_PROFILES
-
-#: Errors that mean "Arkose could not be reached or refused a request".
-NETWORK_ERRORS = (OSError, TimeoutError, RuntimeError, WebSocketException)
+from climbing.arkose.wall_profiles import WALL_PROFILES
+from climbing.database import db
+from climbing.database.pull import progress_bar
 
 #: Backups of the database taken before each run, and how many to keep.
 BACKUP_DIR = Path("data/backups")
@@ -211,12 +207,12 @@ def apply_update(
     Parameters
     ----------
     gyms
-        Gym documents (from :func:`climbing.pull.fetch_gyms`).
+        Gym documents (from :func:`climbing.arkose.client.fetch_gyms`).
     open_by_gym
         ``gym slug -> {boulder id: document}`` of the boulders currently open.
     fetch_by_id
         Function fetching boulders by id, used for boulders that left the open
-        list (in production :func:`climbing.pull.fetch_boulders_by_id`).
+        list (in production :func:`climbing.arkose.client.fetch_boulders_by_id`).
     """
     report = Report(started_at=fetched_at, gyms=len(gyms))
     gym_by_slug = {g["slug"]: g for g in gyms}

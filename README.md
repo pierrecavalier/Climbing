@@ -14,7 +14,7 @@ uv run ruff check .          # lint
 ## Pull all boulders
 
 ```sh
-uv run python -m climbing.pull
+uv run climbing-pull
 ```
 
 Stores every open boulder of every Arkose bouldering gym in `data/climbing.db`
@@ -23,7 +23,7 @@ Stores every open boulder of every Arkose bouldering gym in `data/climbing.db`
 ## Weekly update
 
 ```sh
-uv run python -m climbing.update
+uv run climbing-update
 ```
 
 Adds new boulders, closes taken-down ones with their final values, updates the
@@ -38,7 +38,7 @@ VS Code (kernel: `.venv`). Outputs are stripped automatically on commit (nbstrip
 ## Fetch a single boulder
 
 ```sh
-uv run python -m climbing.arkose_scrapper "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
+uv run climbing-boulder "https://plus.arkose.com/massy?b=YGfdwnp7WHNhNGKQp"
 ```
 
 Writes the photo and its grade (`<id>.jpg`, `<id>.json`) to `data/raw/`.

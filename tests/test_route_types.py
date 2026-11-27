@@ -1,4 +1,4 @@
-from climbing.arkose_scrapper import route_type_names
+from climbing.arkose.boulder import route_type_names
 
 # Excerpt of the Arkose style catalog (gym "routeTypes", identical in every gym), 2026-11-26.
 CATALOG = [

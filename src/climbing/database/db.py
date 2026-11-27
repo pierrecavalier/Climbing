@@ -40,7 +40,7 @@ from the boulder itself, so leave them out to learn from the photo.
 
 .. rubric:: Design choices
 
-- **Photos are not stored**, only their URLs (:data:`climbing.arkose_scrapper.S3_URL`).
+- **Photos are not stored**, only their URLs (:data:`climbing.arkose.boulder.S3_URL`).
   They stay reachable after a boulder is taken down, and not downloading them
   keeps the load on Arkose's servers low.
 - **Raw documents are kept** in ``raw_json`` columns, so no field is lost,
@@ -103,8 +103,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from climbing.arkose_scrapper import S3_URL, boulder_from_docs, picture_format
-from climbing.wall_profiles import wall_profile_names
+from climbing.arkose.boulder import S3_URL, boulder_from_docs, picture_format
+from climbing.arkose.wall_profiles import wall_profile_names
 
 #: Default location of the database file.
 DEFAULT_DB = Path("data/climbing.db")
@@ -633,7 +633,7 @@ PROGRESS_FIELDS = ("sents_count", "flashes_count", "likes_count", "day7_sents_ra
 GRADE_FIELDS = ("level", "sub_grade", "temp_grade", "points", "auto_sub_grade")
 
 #: Boulder columns that should never change once a boulder is open; a change is
-#: reported as an anomaly by :mod:`climbing.update`.
+#: reported as an anomaly by :mod:`climbing.database.update`.
 STABLE_FIELDS = (
     "gym",
     "zone",
@@ -778,7 +778,7 @@ def wall_profile_distribution(
 
     Returns ``(distribution, n_gyms, n_sectors)`` where ``distribution`` maps
     ``code -> (gyms, sectors)``. Used to build the documentation table
-    (:func:`climbing.wall_profiles.rst_table`).
+    (:func:`climbing.arkose.wall_profiles.rst_table`).
     """
     gyms: dict[int, set[str]] = {}
     sectors: dict[int, int] = {}
