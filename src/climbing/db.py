@@ -467,10 +467,62 @@ def _bool(value) -> int | None:
     return None if value is None else int(bool(value))
 
 
-def upsert_gym(conn: sqlite3.Connection, gym: dict, fetched_at: str) -> None:
-    """Insert or update a gym, its sectors and its style catalog."""
+#: Gym fields that change all the time and are not reported by :func:`gym_changes`.
+GYM_VOLATILE_FIELDS = frozenset({"bouldersCounts"})
+
+#: How :func:`gym_changes` names the keys of some dictionaries.
+_GYM_KEY_NAMES = {"zones": "sector", "zoneProfiles": "sector", "routeTypes": "code"}
+
+
+def _short(value, limit: int = 60) -> str:
+    text = json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def gym_changes(old: dict, new: dict) -> list[str]:
+    """Describe how a gym's configuration changed between two documents.
+
+    Fields in :data:`GYM_VOLATILE_FIELDS` are ignored. Dictionaries (sectors,
+    wall profiles, colours…) and the style catalog are compared entry by
+    entry, e.g. ``zoneProfiles: sector 12 [4] → [4, 13]``.
+
+    >>> gym_changes({"zoneProfiles": {"12": [4]}}, {"zoneProfiles": {"12": [4, 13]}})
+    ['zoneProfiles: sector 12 [4] → [4, 13]']
+    """
+    out = []
+    for key in sorted((set(old) | set(new)) - GYM_VOLATILE_FIELDS):
+        a, b = old.get(key), new.get(key)
+        if a == b:
+            continue
+        if key == "routeTypes":
+            a = {str(code): info for code, info in a or []}
+            b = {str(code): info for code, info in b or []}
+        if not isinstance(a, dict) or not isinstance(b, dict):
+            out.append(f"{key}: {_short(a)} → {_short(b)}")
+            continue
+        name = _GYM_KEY_NAMES.get(key, "key")
+        for sub in sorted(set(a) | set(b), key=lambda k: (len(k), k)):
+            if sub not in a:
+                out.append(f"{key}: {name} {sub} added {_short(b[sub])}")
+            elif sub not in b:
+                out.append(f"{key}: {name} {sub} removed (was {_short(a[sub])})")
+            elif a[sub] != b[sub]:
+                out.append(f"{key}: {name} {sub} {_short(a[sub])} → {_short(b[sub])}")
+    return out
+
+
+def upsert_gym(
+    conn: sqlite3.Connection, gym: dict, fetched_at: str
+) -> list[str] | None:
+    """Insert or update a gym, its sectors and its style catalog.
+
+    Returns ``None`` for a new gym, else its configuration changes since the
+    last pull (see :func:`gym_changes`). Sectors that left the gym document
+    are kept in ``zones``: closed boulders may still refer to them.
+    """
     slug = gym["slug"]
     clean = strip_fields(gym, PERSONAL_GYM_FIELDS)
+    old = conn.execute("SELECT raw_json FROM gyms WHERE slug = ?", (slug,)).fetchone()
     conn.execute(
         """
         INSERT INTO gyms (slug, name, city, country, boulder_life_days,
@@ -526,6 +578,7 @@ def upsert_gym(conn: sqlite3.Connection, gym: dict, fetched_at: str) -> None:
             """,
             (slug, code, info[0], parent, _bool(info[1] if len(info) > 1 else None)),
         )
+    return None if old is None else gym_changes(json.loads(old[0]), clean)
 
 
 #: Boulder columns expected to grow over a boulder's life (not reported one by one).

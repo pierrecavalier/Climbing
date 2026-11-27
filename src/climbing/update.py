@@ -76,6 +76,7 @@ class Report:
     grade_changes: list[dict] = field(default_factory=list)
     anomalies: list[dict] = field(default_factory=list)
     unlisted: list[dict] = field(default_factory=list)
+    gym_changes: list[dict] = field(default_factory=list)
     confirmed: int = 0
     auto_suggestions: int = 0
     progressed: int = 0
@@ -100,6 +101,7 @@ class Report:
             f"| boulders with new sends | {self.progressed} (+{self.new_sends} sends) |",
             f"| boulders with unexpected changes | {len(self.anomalies)} |",
             f"| no longer listed, not closed | {len(self.unlisted)} |",
+            f"| gyms with configuration changes | {len(self.gym_changes)} |",
             f"| errors | {len(self.errors)} |",
             "",
         ]
@@ -111,6 +113,16 @@ class Report:
 
         section("Errors", [f"- {e}" for e in self.errors])
         section("Watch list", [f"- {w}" for w in self.watch])
+        section(
+            "Gym configuration changes",
+            [
+                f"- {g['gym_name']}: new gym"
+                if g["changes"] is None
+                else f"- {g['gym_name']}:\n"
+                + "\n".join(f"  - {c}" for c in g["changes"])
+                for g in self.gym_changes
+            ],
+        )
         section(
             "Added",
             [
@@ -208,7 +220,11 @@ def apply_update(
             )
         }
         with conn:
-            db.upsert_gym(conn, gym, fetched_at)
+            changes = db.upsert_gym(conn, gym, fetched_at)
+            if changes is None or changes:
+                report.gym_changes.append(
+                    {"gym_name": gym.get("name"), "changes": changes}
+                )
             for bid, doc in open_docs.items():
                 change = db.upsert_boulder(conn, bid, doc, gym, fetched_at, setter_key)
                 _record(report, change, bid, doc, gym)

@@ -249,3 +249,52 @@ def test_auto_grading_suggestion_is_stored_and_reported():
     assert conn.execute(
         "SELECT fetched_at, auto_sub_grade FROM snapshots WHERE boulder_id='a' ORDER BY 1"
     ).fetchall() == [(WEEK1, None), (WEEK2, "4")]
+
+
+def test_gym_configuration_changes_are_reported():
+    conn = db.connect(":memory:")
+    report = first_week(conn)
+    assert report.gym_changes == [{"gym_name": "Arkose Test", "changes": None}]
+    changed = {
+        **GYM,
+        "bouldersCounts": {"0": 99},  # volatile: ignored
+        "zoneProfiles": {"1": [4], "2": [2, 13, 16], "3": [1]},
+        "zones": {"1": {"name": "1"}},
+        "labels": {"6": "rouge", "7": "noir", "8": "violet"},
+    }
+    report = apply_update(
+        conn,
+        [changed],
+        {"arkose/test": {"a": boulder(), "b": boulder(zone=2)}},
+        no_fetch,
+        WEEK2,
+    )
+    assert report.gym_changes[0]["changes"] == [
+        'labels: key 8 added "violet"',
+        "zoneProfiles: sector 2 [2, 13] → [2, 13, 16]",
+        "zoneProfiles: sector 3 added [1]",
+        'zones: sector 2 removed (was {"name": "2"})',
+    ]
+    md = report.to_markdown()
+    assert "## Gym configuration changes (1)" in md
+    assert "- Arkose Test:\n  - labels: key 8 added" in md
+    # The removed sector is kept: boulders may still refer to it.
+    assert conn.execute("SELECT COUNT(*) FROM zones").fetchone() == (3,)
+    # Nothing changed the week after: nothing reported.
+    report = apply_update(
+        conn,
+        [changed],
+        {"arkose/test": {"a": boulder(), "b": boulder(zone=2)}},
+        no_fetch,
+        "2026-12-07T08:00:00+00:00",
+    )
+    assert report.gym_changes == []
+
+
+def test_route_types_are_compared_by_code():
+    old = {"routeTypes": [[2, ["Haut du corps"]], [3, ["Jambes"]]]}
+    new = {"routeTypes": [[3, ["Jambes"]], [2, ["Bras"]]]}
+    assert db.gym_changes(old, new) == [
+        'routeTypes: code 2 ["Haut du corps"] → ["Bras"]'
+    ]
+    assert db.gym_changes(old, {"routeTypes": old["routeTypes"][::-1]}) == []
