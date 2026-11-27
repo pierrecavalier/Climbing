@@ -51,6 +51,8 @@ version  change
          sub-grade suggested by Arkose's auto-grading
 3        photo size, hold frame (``crop_*``) and URLs of the
          derived images in ``boulders`` (see :func:`picture_columns`)
+4        ``grade_score``, ``initial_grade_score`` and
+         ``auto_grade_score``: grades on one numeric scale
 =======  ==========================================================
 
 .. rubric:: Route setters (pseudonymous)
@@ -157,6 +159,13 @@ CREATE TABLE IF NOT EXISTS boulders (
     points              INTEGER,        -- points for a send; grows with the grade
     initial_level       INTEGER,        -- level given by the setter
     initial_sub_grade   TEXT,           -- sub-grade given by the setter
+    grade_score         INTEGER AS ((level - 3) * 5 + CAST(sub_grade AS INTEGER)),
+                                        -- grade on one scale: 1 (jaune 1) to
+                                        -- 30 (violet 5); computed, not stored
+    initial_grade_score INTEGER AS ((initial_level - 3) * 5 + CAST(initial_sub_grade AS INTEGER)),
+                                        -- same for the setter's grade
+    auto_grade_score    INTEGER AS ((level - 3) * 5 + CAST(auto_sub_grade AS INTEGER)),
+                                        -- same for the auto-grading suggestion
     temp_grade          INTEGER,        -- 1 while the grade is provisional
     auto_sub_grade      TEXT,           -- sub-grade suggested by Arkose's
                                         -- auto-grading, when it made one
@@ -205,6 +214,10 @@ CREATE TABLE IF NOT EXISTS snapshots (
     sub_grade       TEXT,
     temp_grade      INTEGER,
     auto_sub_grade  TEXT,               -- auto-grading suggestion at that time
+    grade_score     INTEGER AS ((level - 3) * 5 + CAST(sub_grade AS INTEGER)),
+                                        -- see boulders.grade_score
+    auto_grade_score INTEGER AS ((level - 3) * 5 + CAST(auto_sub_grade AS INTEGER)),
+                                        -- see boulders.auto_grade_score
     sents_count     INTEGER,
     flashes_count   INTEGER,
     likes_count     INTEGER,
@@ -261,6 +274,21 @@ def _migrate_to_3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_to_4(conn: sqlite3.Connection) -> None:
+    """Add the numeric grades, as generated columns (computed when read)."""
+    score = "INTEGER AS (({level} - 3) * 5 + CAST({sub} AS INTEGER))"
+    for table, col, level, sub in (
+        ("boulders", "grade_score", "level", "sub_grade"),
+        ("boulders", "initial_grade_score", "initial_level", "initial_sub_grade"),
+        ("boulders", "auto_grade_score", "level", "auto_sub_grade"),
+        ("snapshots", "grade_score", "level", "sub_grade"),
+        ("snapshots", "auto_grade_score", "level", "auto_sub_grade"),
+    ):
+        conn.execute(
+            f"ALTER TABLE {table} ADD COLUMN {col} {score.format(level=level, sub=sub)}"
+        )
+
+
 #: Schema migrations: ``version -> (description, function)``. Each function
 #: brings a database from ``version - 1`` to ``version``. To change the schema:
 #: update :data:`SCHEMA` (for new databases) **and** add a migration here (for
@@ -268,6 +296,7 @@ def _migrate_to_3(conn: sqlite3.Connection) -> None:
 MIGRATIONS = {
     2: ("store Arkose's suggested sub-grade (autoGrade)", _migrate_to_2),
     3: ("photo size, hold frame and derived image URLs", _migrate_to_3),
+    4: ("numeric grades (grade_score columns)", _migrate_to_4),
 }
 
 #: Version of a database created from :data:`SCHEMA`.
@@ -706,7 +735,9 @@ def mermaid_er(conn: sqlite3.Connection) -> str:
         fks = conn.execute(f"PRAGMA foreign_key_list({table})").fetchall()
         fk_cols = {fk[3] for fk in fks}
         lines.append(f"    {table} {{")
-        for _, col, ctype, _, _, pk in conn.execute(f"PRAGMA table_info({table})"):
+        for _, col, ctype, _, _, pk, _ in conn.execute(
+            f"PRAGMA table_xinfo({table})"  # xinfo: includes generated columns
+        ):
             keys = ",".join(k for k, on in (("PK", pk), ("FK", col in fk_cols)) if on)
             lines.append(f"        {ctype or 'TEXT'} {col}{' ' + keys if keys else ''}")
         lines.append("    }")
@@ -752,9 +783,10 @@ def column_comments(schema: str = SCHEMA) -> dict[tuple[str, str], str]:
             last = (table, m.group(1))
             comments[last] = m.group(2).strip()
         elif (m := re.match(r"\s+--\s*(.*)$", line)) and last:
-            comments[last] += " " + m.group(1).strip()
-        elif re.match(r"\s+(\w+)\s+[A-Z]+", line):
-            last = None
+            comments[last] = (comments.get(last, "") + " " + m.group(1)).strip()
+        elif m := re.match(r"\s+(\w+)\s+[A-Z]+", line):
+            # A long column definition may carry its comment on the next lines.
+            last = (table, m.group(1))
     return comments
 
 
@@ -787,7 +819,9 @@ def rst_tables(conn: sqlite3.Connection) -> str:
             "     - key",
             "     - description",
         ]
-        for _, col, ctype, _, _, pk in conn.execute(f"PRAGMA table_info({table})"):
+        for _, col, ctype, _, _, pk, _ in conn.execute(
+            f"PRAGMA table_xinfo({table})"  # xinfo: includes generated columns
+        ):
             keys = (["PK"] if pk else []) + ([f"FK → {fks[col]}"] if col in fks else [])
             out += [
                 f"   * - ``{col}``",

@@ -137,6 +137,29 @@ def test_picture_size_frame_and_derived_images():
     )
 
 
+def test_grade_scores():
+    conn = setup()  # violet 3, set as violet 2
+    assert conn.execute(
+        "SELECT grade_score, initial_grade_score, auto_grade_score FROM boulders"
+    ).fetchone() == (28, 27, None)
+    assert conn.execute("SELECT grade_score FROM snapshots").fetchall() == [(28,)]
+    assert conn.execute("SELECT grade_score FROM boulders_full").fetchone() == (28,)
+    # Bounds of the scale: jaune 1 = 1, violet 5 = 30.
+    for level, sub, score in ((3, "1", 1), (8, "5", 30)):
+        db.upsert_boulder(
+            conn, "b9", {**BOULDER, "label": level, "grade": sub}, GYM, "t"
+        )
+        assert conn.execute(
+            "SELECT grade_score FROM boulders WHERE id = 'b9'"
+        ).fetchone() == (score,)
+
+
+def test_comments_of_generated_columns():
+    comments = db.column_comments()
+    assert comments[("boulders", "grade_score")].startswith("grade on one scale")
+    assert "``grade_score``" in db.rst_tables(db.connect(":memory:"))
+
+
 def test_boulder_without_picture():
     conn = db.connect(":memory:")
     db.upsert_gym(conn, GYM, "t")
@@ -216,6 +239,16 @@ def test_new_database_is_at_latest_version():
     assert db.migrate(conn) == []
 
 
+#: Columns added after version 1.
+V1_MISSING = {
+    "auto_sub_grade",
+    *db.PICTURE_COLUMNS,
+    "grade_score",
+    "initial_grade_score",
+    "auto_grade_score",
+}
+
+
 def schema_without(columns: set[str]) -> str:
     """Today's schema minus some columns (and their comment lines): an old schema."""
     kept, dropping = [], False
@@ -232,7 +265,7 @@ def schema_without(columns: set[str]) -> str:
 def old_database(path, raw: dict):
     """A version-1 database (no auto_sub_grade, no picture columns, no version)."""
     old = sqlite3.connect(path)
-    old.executescript(schema_without({"auto_sub_grade", *db.PICTURE_COLUMNS}))
+    old.executescript(schema_without(V1_MISSING))
     old.execute(
         "INSERT INTO gyms (slug, raw_json, fetched_at) VALUES ('arkose/test', '{}', 't')"
     )
@@ -250,8 +283,9 @@ def old_database(path, raw: dict):
 
 
 def test_old_schema_helper_drops_comment_lines():
-    text = schema_without({"auto_sub_grade", *db.PICTURE_COLUMNS})
+    text = schema_without(V1_MISSING)
     assert "auto_sub_grade" not in text and "crop_" not in text
+    assert "grade_score" not in text and "initial_level - 3" not in text
     assert "auto-grading, when it made one" not in text
     assert "Higher = easier" in text  # other comments kept
 
@@ -271,6 +305,14 @@ def test_old_database_is_migrated_and_backfilled(tmp_path):
         "SELECT picture_width, picture_height, crop_x, crop_height, picture_zoom_url "
         "FROM boulders"
     ).fetchone() == (1512, 2016, 6.5, 15, f"{S3}/bouldersZooms/z1.webp")
+    # Generated grade columns work on migrated rows too (level unknown here).
+    conn.execute("UPDATE boulders SET level = 6, sub_grade = '2'")
+    assert conn.execute(
+        "SELECT grade_score, auto_grade_score FROM boulders"
+    ).fetchone() == (
+        17,
+        18,
+    )
     conn.close()
     assert db.migrate(db.connect(path)) == []  # nothing left to do
 
