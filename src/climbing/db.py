@@ -19,7 +19,24 @@ table                       content
                             at that time, to follow how they evolve
 ``boulder_setters``         pseudonymous route setters of each boulder (see below)
 ``boulders_full`` (view)    boulders joined with their sector's wall profile
+``training_set`` (view)     boulders usable to learn grades (see below)
 ==========================  ======================================================
+
+Views are defined in :data:`VIEWS` and rebuilt each time the database is
+opened, so they always match the code.
+
+.. rubric:: Training set
+
+``training_set`` keeps the boulders whose grade is **confirmed**
+(``temp_grade = 0``), with a grade and a photo, and only the columns useful to
+learn grades: target (``grade_score``, or ``level`` + ``sub_grade``), hints
+(setter's and auto-grading's grades, styles, wall profile, hold colour), photo
+and hold frame. ``final`` is 1 once the boulder is taken down: its grade can
+no longer change. A confirmed grade is rarely revised, so open boulders are
+kept too; filter on ``final = 1`` for the strictest set. ``sents_count`` and
+``day7_sents_ratio`` are measured after opening, from climbers' results: as
+model inputs they predict the grade the way Arkose's auto-grading does, not
+from the boulder itself, so leave them out to learn from the photo.
 
 .. rubric:: Design choices
 
@@ -232,11 +249,37 @@ CREATE TABLE IF NOT EXISTS boulder_setters (
     PRIMARY KEY (boulder_id, setter, role)
 );
 CREATE INDEX IF NOT EXISTS boulder_setters_setter ON boulder_setters (setter);
+"""
 
-CREATE VIEW IF NOT EXISTS boulders_full AS
+#: Views, dropped and recreated by :func:`connect` every time: they hold no
+#: data, so changing one needs no migration.
+VIEWS = """
+DROP VIEW IF EXISTS boulders_full;
+CREATE VIEW boulders_full AS
 SELECT b.*, z.profiles AS wall_profiles, z.profile_names AS wall_profile_names
 FROM boulders b
 LEFT JOIN zones z ON z.gym = b.gym AND z.zone = b.zone;
+
+-- Boulders usable to learn grades: confirmed grade, photo, no raw document.
+DROP VIEW IF EXISTS training_set;
+CREATE VIEW training_set AS
+SELECT
+    b.id, b.gym, b.zone, b.number, b.created_at, b.closed_at,
+    b.is_closed AS final,  -- 1: taken down, the grade can no longer change
+    b.level, b.level_name, b.sub_grade,
+    b.grade_score, b.initial_grade_score, b.auto_grade_score,
+    b.hold_color,
+    json_extract(b.raw_json, '$.routeTypes') AS route_types,
+    b.route_type_names,
+    z.profiles AS wall_profiles, z.profile_names AS wall_profile_names,
+    b.sents_count, b.day7_sents_ratio,
+    b.picture_url, b.picture_url_800, b.picture_width, b.picture_height,
+    b.crop_x, b.crop_y, b.crop_width, b.crop_height
+FROM boulders b
+LEFT JOIN zones z ON z.gym = b.gym AND z.zone = b.zone
+WHERE b.temp_grade = 0
+  AND b.grade_score IS NOT NULL
+  AND b.picture_url IS NOT NULL;
 """
 
 
@@ -351,7 +394,8 @@ def connect(path: Path | str = DEFAULT_DB) -> sqlite3.Connection:
         conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
     else:
         migrate(conn)
-        conn.executescript(SCHEMA)  # adds brand-new tables, indexes or views
+        conn.executescript(SCHEMA)  # adds brand-new tables or indexes
+    conn.executescript(VIEWS)
     return conn
 
 

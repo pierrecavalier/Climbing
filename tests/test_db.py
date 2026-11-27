@@ -334,3 +334,33 @@ def test_failed_migration_leaves_database_untouched(tmp_path, monkeypatch):
     assert db.schema_version(conn) == 1
     cols = [r[1] for r in conn.execute("PRAGMA table_info(gyms)")]
     assert "half_done" not in cols
+
+
+def test_training_set_keeps_confirmed_boulders_with_a_photo():
+    conn = setup()  # b1: provisional grade
+    confirmed = {**BOULDER, "tempGrade": False}
+    db.upsert_boulder(conn, "b2", confirmed, GYM, "t")
+    db.upsert_boulder(conn, "b3", {**confirmed, "picture": None}, GYM, "t")
+    db.upsert_boulder(conn, "b4", {**confirmed, "isClosed": True}, GYM, "t")
+    rows = conn.execute(
+        "SELECT id, final, grade_score, route_types, wall_profile_names, crop_x "
+        "FROM training_set ORDER BY id"
+    ).fetchall()
+    assert rows == [
+        ("b2", 0, 28, "[41,2]", '["fort dévers"]', 6.5),
+        ("b4", 1, 28, "[41,2]", '["fort dévers"]', 6.5),
+    ]
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(training_set)")]
+    assert "raw_json" not in cols
+
+
+def test_views_follow_the_code(tmp_path):
+    path = tmp_path / "v.db"
+    conn = db.connect(path)
+    conn.executescript(
+        "DROP VIEW training_set; CREATE VIEW training_set AS SELECT 1 AS old;"
+    )
+    conn.close()
+    conn = db.connect(path)  # reopening rebuilds the views
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(training_set)")]
+    assert "grade_score" in cols and "old" not in cols

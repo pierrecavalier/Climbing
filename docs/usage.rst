@@ -34,6 +34,10 @@ Query it from Python:
    conn = sqlite3.connect("data/climbing.db")
    df = pd.read_sql("SELECT * FROM boulders_full", conn)
 
+   # Boulders with a confirmed grade and a photo, ready for learning
+   # (final = 1: taken down, grade frozen). See climbing.db.
+   train = pd.read_sql("SELECT * FROM training_set", conn)
+
 How often each (pseudonymous) setter's grade was revised up or down, comparing
 the confirmed grade with the setter's initial grade:
 
