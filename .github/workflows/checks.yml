@@ -1,0 +1,29 @@
+# Lint, type-check, test and build the docs on every push and pull request.
+# Runs the same commands as locally (see docs/usage.rst); no Arkose data is
+# needed: tests are offline and the docs build without data/climbing.db.
+name: checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install (Python from .python-version, exact versions from uv.lock)
+        run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check src tests
+      - name: Formatting
+        run: uv run ruff format --check src tests
+      - name: Types
+        run: uv run mypy src
+      - name: Tests (with doctests)
+        run: uv run pytest
+      - name: Documentation
+        run: uv run sphinx-build -W -q -b html docs docs/_build/html

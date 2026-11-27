@@ -33,3 +33,8 @@ dev = [
     "sphinxcontrib-mermaid>=2.1.1",
     "types-tqdm>=4.70.0.20261122",
 ]
+
+[tool.pytest.ini_options]
+# `uv run pytest` runs the tests and the examples in docstrings (doctests).
+testpaths = ["tests", "src"]
+addopts = "--doctest-modules"
