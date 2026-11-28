@@ -1,0 +1,101 @@
+"""Tests of the object classifiers and of the boulder view (no GPU)."""
+
+import numpy as np
+import pandas as pd
+from PIL import Image
+
+from climbing.analysis import objects, vision
+
+RED, WALL = (200, 30, 30), (190, 150, 110)
+
+
+def scene():
+    """200x200 wall (object 0) with a red hold (1), a red painted panel (2),
+    a volume (3), a small red hold SAM missed and a red bolt-hole speck."""
+    img = Image.new("RGB", (200, 200), WALL)
+    labels = np.zeros((200, 200), dtype=np.int16)
+    img.paste(RED, (10, 10, 30, 30))
+    labels[10:30, 10:30] = 1
+    img.paste(RED, (100, 0, 200, 60))
+    labels[0:60, 100:200] = 2
+    img.paste((150, 150, 150), (20, 120, 80, 180))
+    labels[120:180, 20:80] = 3
+    img.paste(RED, (150, 150, 156, 156))  # small hold, on the wall object
+    img.putpixel((120, 120), RED)  # speck
+    found = {
+        0: ("wall", ""),
+        1: ("hold", "rouges"),
+        2: ("other", ""),
+        3: ("volume", ""),
+    }
+    return img, labels, found
+
+
+def test_boulder_masks():
+    img, labels, found = scene()
+    holds, volumes = objects.boulder_masks(img, labels, found, "rouges")
+    assert holds[20, 20] and holds[152, 152]  # SAM hold, small hold
+    assert not holds[30, 150]  # painted panel
+    assert not holds[120, 120]  # speck
+    assert volumes[150, 50] and not volumes[20, 20]
+    holds, _ = objects.boulder_masks(img, labels, found, "bleues")
+    assert not holds.any()
+
+
+def test_boulder_view_has_no_colour():
+    img, labels, found = scene()
+    view = objects.boulder_view(img, labels, found, "rouges")
+    r, g, b = view.getpixel((20, 20))
+    assert r == g == b > view.getpixel((50, 150))[0] > view.getpixel((60, 100))[0]
+
+
+def test_features_do_not_depend_on_resolution():
+    img, labels, _ = scene()
+    big = img.resize((400, 400), Image.NEAREST)
+    big_labels = np.kron(labels, np.ones((2, 2), dtype=np.int16))
+    _, small_table, crops = objects.photo_objects(img, labels, [1, 3])
+    _, big_table, _ = objects.photo_objects(big, big_labels, [1, 3])
+    assert list(small_table.columns) == objects.FEATURES
+    assert np.allclose(small_table["log_area"], big_table["log_area"])
+    assert len(crops) == 2
+
+
+def test_train_predict_save(tmp_path):
+    rng = np.random.default_rng(0)
+    n = 60
+    table = pd.DataFrame(
+        rng.normal(size=(n, len(objects.FEATURES))), columns=objects.FEATURES
+    )
+    table["kind"] = ["hold", "volume", "wall"] * (n // 3)
+    table["label"] = [
+        f"hold:{c}" if k == "hold" else k
+        for k, c in zip(table["kind"], ["rouges", "bleues"] * n, strict=False)
+    ]
+    table["photo"] = [f"p{i % 7}.jpg" for i in range(n)]
+    table.loc[table.kind == "volume", "log_area"] += 5  # something to learn
+    vectors = rng.normal(size=(n, 4))
+    models = objects.train(table, vectors)
+    path = tmp_path / "m.joblib"
+    models.save(path)
+    predicted = objects.ObjectModels.load(path).predict(table, vectors)
+    assert {k for k, _ in predicted} <= {"hold", "volume", "wall"}
+    assert all(c == "" for k, c in predicted if k != "hold")
+    assert objects.scores(table, vectors, folds=3)["objects"] == n
+
+
+def test_classify_photos_saves_each_photo(tmp_path, monkeypatch):
+    img, labels, _ = scene()
+    photos, segs, out = tmp_path / "photos", tmp_path / "segments", tmp_path / "objects"
+    photos.mkdir()
+    segs.mkdir()
+    img.save(photos / "a.png")
+    np.savez_compressed(segs / "a.npz", labels=labels)
+    monkeypatch.setattr(vision, "embed", lambda crops: np.zeros((len(crops), 4)))
+
+    class Fixed:
+        def predict(self, table, vectors):
+            return [("hold", "rouges")] * len(table)
+
+    assert objects.classify_photos(Fixed(), photos, segs, out) == 1
+    assert objects.load_objects("a.png", out)[1] == ("hold", "rouges")
+    assert objects.classify_photos(Fixed(), photos, segs, out) == 0  # already done

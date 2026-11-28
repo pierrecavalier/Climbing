@@ -22,6 +22,8 @@ Database: store everything and keep it up to date
 
    api/database/db
    api/database/pull
+   api/database/photos
+   api/database/exclude
    api/database/update
 
 Analysis: learn from the data
@@ -31,3 +33,7 @@ Analysis: learn from the data
    :maxdepth: 1
 
    api/analysis/baseline
+   api/analysis/vision
+   api/analysis/segments
+   api/analysis/labelling
+   api/analysis/objects

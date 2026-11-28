@@ -6,6 +6,12 @@
       "runtimeExecutable": "uv",
       "runtimeArgs": ["run", "python", "-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "docs/_build/html"],
       "port": 8765
+    },
+    {
+      "name": "label",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "climbing.analysis.labelling"],
+      "port": 8770
     }
   ]
 }

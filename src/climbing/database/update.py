@@ -21,13 +21,16 @@ What one run does:
    - grade revisions: listed;
    - changes to fields that should never change: listed as anomalies;
 
-5. the database is backed up first (``data/backups/``, one per week kept, see
+5. the **photos** not downloaded yet (new boulders) are saved to
+   ``data/photos/`` (:func:`add_photos`, :mod:`climbing.database.photos`); a
+   photo that cannot be fetched is listed as an error;
+6. the database is backed up first (``data/backups/``, one per week kept, see
    :func:`backups_to_delete`), then a
    report is written to ``logs/`` (Markdown: readable as text, rendered by
    VS Code), with a "watch list" for things worth a look: a boulder flagged
    ``girly``, or new boulders on a wall whose profile code is unknown or only
    a hypothesis;
-6. if the report needs a look (errors, unexpected changes, watch list, gym
+7. if the report needs a look (errors, unexpected changes, watch list, gym
    configuration changes, unlisted boulders) or the run failed, a **Windows
    notification** says so; clicking it opens the report (:func:`notify`,
    disabled with ``--no-notify``).
@@ -57,7 +60,7 @@ from climbing.arkose.client import (
     fetch_open_boulders,
 )
 from climbing.arkose.wall_profiles import WALL_PROFILES
-from climbing.database import db
+from climbing.database import db, photos
 from climbing.database.pull import progress_bar
 
 #: Backups of the database taken before each run, and how many to keep.
@@ -90,6 +93,9 @@ class Report:
     auto_suggestions: int = 0
     progressed: int = 0
     new_sends: int = 0
+    photos: int = 0
+    photos_bytes: int = 0
+    photos_only_800: int = 0
     watch: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -111,6 +117,11 @@ class Report:
             f"| boulders with unexpected changes | {len(self.anomalies)} |",
             f"| no longer listed, not closed | {len(self.unlisted)} |",
             f"| gyms with configuration changes | {len(self.gym_changes)} |",
+            (
+                f"| photos downloaded | {self.photos} "
+                f"({self.photos_bytes / 1e6:.0f} MB, "
+                f"{self.photos_only_800} only at 800 px) |"
+            ),
             f"| errors | {len(self.errors)} |",
             f"| gyms fetched only on a retry | {', '.join(self.retried) or 0} |",
             "",
@@ -600,6 +611,21 @@ def notify(title: str, text: str, open_path: Path | None = None) -> bool:
     return True
 
 
+def add_photos(report: Report, conn, photo_dir: Path, **kwargs) -> None:
+    """Download the photos still missing (new boulders) and add the outcome
+    to ``report``. ``kwargs`` go to :func:`climbing.database.photos.download_photos`.
+    """
+    todo = len(photos.missing_photos(conn))
+    with progress_bar("Photos", todo) as bar:
+        result = photos.download_photos(
+            conn, photo_dir, on_photo=lambda: bar.update(1), **kwargs
+        )
+    report.photos = result.downloaded
+    report.photos_bytes = result.bytes
+    report.photos_only_800 = len(result.only_800)
+    report.errors.extend(result.errors)
+
+
 def main() -> None:
     """Command-line entry point."""
     parser = argparse.ArgumentParser(
@@ -611,6 +637,9 @@ def main() -> None:
         "--logs", type=Path, default=DEFAULT_LOG_DIR, help="report folder"
     )
     parser.add_argument("--delay", type=float, default=3.0, help="seconds between gyms")
+    parser.add_argument(
+        "--photos", type=Path, default=photos.PHOTO_DIR, help="photo folder"
+    )
     parser.add_argument(
         "--no-notify",
         action="store_true",
@@ -629,6 +658,7 @@ def main() -> None:
         report = update(
             conn, gyms, args.delay, db.load_or_create_key(args.key), progress=True
         )
+        add_photos(report, conn, args.photos)
     except Exception as e:  # noqa: BLE001 - always leave a report, whatever failed
         report_path.write_text(
             f"# Climbing database update, {stamp}\n\n**Failed:** {e}\n",

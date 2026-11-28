@@ -18,6 +18,8 @@ table                       content
 ``snapshots``               one row per boulder **per pull**: counters and grade
                             at that time, to follow how they evolve
 ``boulder_setters``         pseudonymous route setters of each boulder (see below)
+``photos``                  downloaded photo files (see :mod:`climbing.database.photos`)
+``excluded_boulders``       boulders left out of ``training_set`` by hand, and why
 ``boulders_full`` (view)    boulders joined with their sector's wall profile
 ``training_set`` (view)     boulders usable to learn grades (see below)
 ==========================  ======================================================
@@ -29,9 +31,11 @@ opened, so they always match the code.
 
 ``training_set`` keeps the boulders whose grade is **confirmed**
 (``temp_grade = 0``), with a grade and a photo, and only the columns useful to
-learn grades: target (``grade_score``, or ``level`` + ``sub_grade``), hints
+learn grades, minus the boulders listed in ``excluded_boulders`` (e.g.
+boulders marked with tape instead of coloured holds; see
+:mod:`climbing.database.exclude`): target (``grade_score``, or ``level`` + ``sub_grade``), hints
 (setter's and auto-grading's grades, styles, wall profile, hold colour), photo
-and hold frame. ``final`` is 1 once the boulder is taken down: its grade can
+(URLs, and ``photo_path`` once downloaded) and hold frame. ``final`` is 1 once the boulder is taken down: its grade can
 no longer change. A confirmed grade is rarely revised, so open boulders are
 kept too; filter on ``final = 1`` for the strictest set. ``sents_count`` and
 ``day7_sents_ratio`` are measured after opening, from climbers' results: as
@@ -40,9 +44,11 @@ from the boulder itself, so leave them out to learn from the photo.
 
 .. rubric:: Design choices
 
-- **Photos are not stored**, only their URLs (:data:`climbing.arkose.boulder.S3_URL`).
-  They stay reachable after a boulder is taken down, and not downloading them
-  keeps the load on Arkose's servers low.
+- **Photos are files, not database content.** They are downloaded once, at
+  full resolution, to ``data/photos/`` (see :mod:`climbing.database.photos`);
+  the ``photos`` table only records which file belongs to which boulder. This
+  keeps the database, and its weekly backups, small. Their URLs
+  (:data:`climbing.arkose.boulder.S3_URL`) are kept too.
 - **Raw documents are kept** in ``raw_json`` columns, so no field is lost,
   including ones not decoded yet. SQLite can query them with ``json_extract``.
 - **Personal data is removed** before storage (see :data:`PERSONAL_FIELDS`):
@@ -70,6 +76,10 @@ version  change
          derived images in ``boulders`` (see :func:`picture_columns`)
 4        ``grade_score``, ``initial_grade_score`` and
          ``auto_grade_score``: grades on one numeric scale
+5        ``photos`` table: the downloaded photo files (see
+         :mod:`climbing.database.photos`)
+6        ``excluded_boulders`` table: boulders left out of
+         ``training_set`` by hand
 =======  ==========================================================
 
 .. rubric:: Route setters (pseudonymous)
@@ -135,7 +145,34 @@ PERSONAL_FIELDS = frozenset(
 #: Fields removed from gym documents before storage (staff names and e-mails).
 PERSONAL_GYM_FIELDS = frozenset({"managersEmails", "routeSetters"})
 
-SCHEMA = """
+#: The ``photos`` table, part of :data:`SCHEMA` (also created by migration 5).
+PHOTOS_TABLE = """
+CREATE TABLE IF NOT EXISTS photos (
+    boulder_id      TEXT PRIMARY KEY REFERENCES boulders(id),
+    picture_id      TEXT NOT NULL,      -- Arkose photo id (boulders.picture_id)
+    path            TEXT NOT NULL,      -- file name in the photo folder
+                                        -- (data/photos/), not in the database
+    source_url      TEXT NOT NULL,      -- URL it was downloaded from
+    resolution      TEXT NOT NULL,      -- "full", or "800" when the full one
+                                        -- was missing
+    bytes           INTEGER NOT NULL,   -- file size
+    sha256          TEXT NOT NULL,      -- checksum of the file
+    downloaded_at   TEXT NOT NULL
+);
+"""
+
+#: The ``excluded_boulders`` table, part of :data:`SCHEMA` (also created by
+#: migration 6).
+EXCLUDED_TABLE = """
+CREATE TABLE IF NOT EXISTS excluded_boulders (
+    boulder_id  TEXT PRIMARY KEY REFERENCES boulders(id),
+    reason      TEXT NOT NULL,      -- why, e.g. "marked with tape"
+    excluded_at TEXT NOT NULL
+);
+"""
+
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS gyms (
     slug                TEXT PRIMARY KEY,   -- e.g. "arkose/massy"
     name                TEXT,
@@ -250,6 +287,9 @@ CREATE TABLE IF NOT EXISTS boulder_setters (
 );
 CREATE INDEX IF NOT EXISTS boulder_setters_setter ON boulder_setters (setter);
 """
+    + PHOTOS_TABLE
+    + EXCLUDED_TABLE
+)
 
 #: Views, dropped and recreated by :func:`connect` every time: they hold no
 #: data, so changing one needs no migration.
@@ -274,12 +314,15 @@ SELECT
     z.profiles AS wall_profiles, z.profile_names AS wall_profile_names,
     b.sents_count, b.day7_sents_ratio,
     b.picture_url, b.picture_url_800, b.picture_width, b.picture_height,
-    b.crop_x, b.crop_y, b.crop_width, b.crop_height
+    b.crop_x, b.crop_y, b.crop_width, b.crop_height,
+    p.path AS photo_path  -- downloaded photo, in data/photos/ (NULL if not yet)
 FROM boulders b
 LEFT JOIN zones z ON z.gym = b.gym AND z.zone = b.zone
+LEFT JOIN photos p ON p.boulder_id = b.id AND p.picture_id = b.picture_id
 WHERE b.temp_grade = 0
   AND b.grade_score IS NOT NULL
-  AND b.picture_url IS NOT NULL;
+  AND b.picture_url IS NOT NULL
+  AND b.id NOT IN (SELECT boulder_id FROM excluded_boulders);
 """
 
 
@@ -332,6 +375,16 @@ def _migrate_to_4(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_to_5(conn: sqlite3.Connection) -> None:
+    """Add the ``photos`` table (downloaded photo files)."""
+    conn.execute(PHOTOS_TABLE)
+
+
+def _migrate_to_6(conn: sqlite3.Connection) -> None:
+    """Add the ``excluded_boulders`` table."""
+    conn.execute(EXCLUDED_TABLE)
+
+
 #: Schema migrations: ``version -> (description, function)``. Each function
 #: brings a database from ``version - 1`` to ``version``. To change the schema:
 #: update :data:`SCHEMA` (for new databases) **and** add a migration here (for
@@ -340,6 +393,8 @@ MIGRATIONS = {
     2: ("store Arkose's suggested sub-grade (autoGrade)", _migrate_to_2),
     3: ("photo size, hold frame and derived image URLs", _migrate_to_3),
     4: ("numeric grades (grade_score columns)", _migrate_to_4),
+    5: ("photos table (downloaded photo files)", _migrate_to_5),
+    6: ("excluded_boulders table", _migrate_to_6),
 }
 
 #: Version of a database created from :data:`SCHEMA`.

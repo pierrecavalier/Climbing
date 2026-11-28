@@ -16,7 +16,7 @@ jobs:
         with:
           enable-cache: true
       - name: Install (Python from .python-version, exact versions from uv.lock)
-        run: uv sync --locked
+        run: uv sync --locked --no-group vision
       - name: Lint
         run: uv run ruff check src tests
       - name: Formatting

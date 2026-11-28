@@ -350,24 +350,40 @@ def boulder_from_docs(boulder_id: str, b: dict, gym: dict) -> Boulder:
     )
 
 
+def fetch_picture(
+    picture_id: str, ext: str, client: httpx.Client
+) -> tuple[bytes, str, str]:
+    """Download one photo; return ``(content, url, resolution)``.
+
+    Tries the full-resolution image first (``resolution == "full"``), then the
+    800 px-wide version (``"800"``) if the former does not exist. Raises
+    ``httpx.HTTPStatusError`` if neither is available.
+    """
+    url = f"{S3_URL}/bouldersPics/{picture_id}.{ext}"
+    r = client.get(url)
+    resolution = "full"
+    if r.status_code != 200:
+        url = f"{S3_URL}/800/bouldersPics/{picture_id}.{ext}"
+        r = client.get(url)
+        resolution = "800"
+    r.raise_for_status()
+    return r.content, url, resolution
+
+
 def download_picture(boulder: Boulder, out_dir: Path) -> Path:
     """Download the boulder photo to ``out_dir/<id>.<jpg|webp>`` and return that path.
 
-    Tries the full-resolution image first, then the 800 px-wide version if
-    the former does not exist. Raises ``httpx.HTTPStatusError`` if neither is
-    available.
+    See :func:`fetch_picture` for the resolution used.
     """
-    if not boulder.picture_url:
+    if not boulder.picture_id:
         raise LookupError(f"Boulder {boulder.id} has no photo")
     out_dir.mkdir(parents=True, exist_ok=True)
-    ext = boulder.picture_format
-    path = out_dir / f"{boulder.id}.{ext}"
+    path = out_dir / f"{boulder.id}.{boulder.picture_format}"
     with httpx.Client(timeout=30) as client:
-        r = client.get(boulder.picture_url)
-        if r.status_code != 200:
-            r = client.get(f"{S3_URL}/800/bouldersPics/{boulder.picture_id}.{ext}")
-        r.raise_for_status()
-    path.write_bytes(r.content)
+        content, _, _ = fetch_picture(
+            boulder.picture_id, boulder.picture_format, client
+        )
+    path.write_bytes(content)
     return path
 
 
