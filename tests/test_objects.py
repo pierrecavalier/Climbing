@@ -99,3 +99,38 @@ def test_classify_photos_saves_each_photo(tmp_path, monkeypatch):
     assert objects.classify_photos(Fixed(), photos, segs, out) == 1
     assert objects.load_objects("a.png", out)[1] == ("hold", "rouges")
     assert objects.classify_photos(Fixed(), photos, segs, out) == 0  # already done
+
+
+def test_arrows_are_not_holds():
+    img, labels, found = scene()
+    img.paste(RED, (14, 33, 17, 37))  # arrow just under the red hold
+    img.paste(RED, (60, 10, 63, 14))  # same-size hold far from the others
+    img.paste(RED, (90, 90, 96, 96))  # arrow cut by SAM as its own object
+    labels[90:96, 90:96] = 4
+    found[4] = ("marker", "")
+    holds, _ = objects.boulder_masks(img, labels, found, "rouges")
+    assert not holds[35, 15] and not holds[92, 92]
+    assert holds[12, 62]
+
+
+def test_holds_on_volumes_and_split_holds_are_kept():
+    img, labels, found = scene()
+    img.paste(RED, (40, 140, 46, 146))  # small red hold screwed onto the volume
+    img.paste(RED, (30, 10, 40, 30))  # second half of the red hold, cut by SAM
+    labels[10:30, 30:40] = 5
+    found[5] = ("other", "")
+    img.paste(RED, (150, 100, 170, 120))  # red hold the colour model got wrong
+    labels[100:120, 150:170] = 6
+    found[6] = ("hold", "bleues")
+    holds, volumes = objects.boulder_masks(img, labels, found, "rouges")
+    assert holds[142, 42] and not volumes[142, 42]
+    assert holds[20, 35] and holds[110, 160]
+
+
+def test_arrows_classified_as_holds_are_dropped():
+    img, labels, found = scene()
+    img.paste(RED, (14, 33, 17, 37))  # arrow under the red hold, cut by SAM
+    labels[33:37, 14:17] = 7
+    found[7] = ("hold", "rouges")
+    holds, _ = objects.boulder_masks(img, labels, found, "rouges")
+    assert not holds[35, 15] and holds[20, 20]

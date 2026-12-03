@@ -9,8 +9,9 @@ SAM (:mod:`climbing.analysis.segments`) cuts each photo into objects without
 knowing what they are. Two classifiers, trained on objects labelled by hand
 (:mod:`climbing.analysis.labelling`), name them:
 
-- the **kind** (:data:`KINDS`): hold, volume, wall or other (ceiling, floor,
-  mats, noise...). A logistic regression on simple measures of the object
+- the **kind** (:data:`KINDS`): hold, start or finish arrow (``marker``, a
+  small arrow of the boulder's colour pointing at a hold), volume, wall or
+  other (ceiling, floor, mats, noise...). A logistic regression on simple measures of the object
   (:func:`object_features`: size, shape, colour, contrast with its
   surroundings) and on the DINOv2 vector of a zoom on it (:func:`object_crop`);
 - the **colour** of a hold, with the names of ``boulders.hold_color``: a
@@ -23,8 +24,9 @@ trained models are saved to :data:`MODEL_FILE`; each photo's objects to
 
 :func:`boulder_view` then draws one boulder without its hold colour, which
 gives the level away: its holds light, the volumes (usable by every boulder)
-mid grey, the rest dark. Holds too small for SAM are taken from the colour
-mask of :mod:`climbing.analysis.vision`, where it falls on the wall
+mid grey, the rest dark. Arrows are left out; holds screwed onto volumes or
+other holds, holds cut in two by SAM and holds too small for SAM are
+recovered from the colour mask of :mod:`climbing.analysis.vision`
 (:func:`boulder_masks`).
 """
 
@@ -50,7 +52,7 @@ from climbing.analysis.segments import load_labels as load_label_map
 from climbing.database.photos import PHOTO_DIR
 
 #: Object kinds, as in the hand labels (``hold:<colour>`` counts as ``hold``).
-KINDS = ("hold", "volume", "wall", "other")
+KINDS = ("hold", "marker", "volume", "wall", "other")
 
 #: Trained classifiers (git-ignored, like all of ``data/``).
 MODEL_FILE = Path("data/models/objects.joblib")
@@ -66,7 +68,17 @@ SMALL_HOLD_MIN = 30e-6
 SMALL_HOLD_MAX = 0.004
 #: An object is "painted" in a colour (a wall panel, the ceiling...) when this
 #: share of its pixels is of that colour: colour-mask pieces on it are not holds.
-PAINTED_SHARE = 0.25
+PAINTED_SHARE = 0.04
+#: An object classified as a hold of another colour still counts when this
+#: share of its pixels is of the boulder's colour (texture or lighting fooled
+#: the colour classifier).
+COLOUR_VOTE = 0.5
+#: Same, for objects touching a hold of the boulder (a hold cut in two by SAM).
+SPLIT_SHARE = 0.3
+#: Start and finish arrows: colour-mask pieces at most this big (share of the
+#: photo) and at most this far from a hold (share of the photo's long side).
+ARROW_MAX = 400e-6
+ARROW_GAP = 0.03
 
 
 def object_features(
@@ -274,11 +286,15 @@ def scores(
         groups=holds["photo"],
     )
     volumes = (table["kind"] == "volume").to_numpy()
+    arrows = (table["kind"] == "marker").to_numpy()
     return {
         "objects": len(table),
         "kind": float(np.mean(kinds == table["kind"])),
         "kind (chance)": float(table["kind"].value_counts(normalize=True).max()),
         "volumes found": float(np.mean(kinds[volumes] == "volume")),
+        "arrows found": float(np.mean(kinds[arrows] == "marker"))
+        if arrows.any()
+        else 0.0,
         "hold colour": float(np.mean(colours == holds["label"].str[5:])),
         "hold colour (chance)": float(
             holds["label"].value_counts(normalize=True).max()
@@ -323,6 +339,16 @@ def classify_photos(
     return len(todo)
 
 
+def _shares(
+    mask: np.ndarray, labels: np.ndarray, ids: Sequence[int]
+) -> dict[int, float]:
+    """``{object: share of its pixels in mask}``."""
+    if not ids:
+        return {}
+    means = ndimage.mean(mask, labels, ids)
+    return {int(i): float(m) for i, m in zip(ids, np.atleast_1d(means), strict=True)}
+
+
 def boulder_masks(
     image: Image.Image,
     labels: np.ndarray,
@@ -331,36 +357,76 @@ def boulder_masks(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Boolean ``(holds, volumes)`` masks of one boulder on its photo.
 
-    Holds are the objects classified as holds of ``hold_color``, plus the
-    pieces of the colour mask (:func:`climbing.analysis.vision.colour_mask`)
-    too small for SAM: between :data:`SMALL_HOLD_MIN` and
-    :data:`SMALL_HOLD_MAX` of the photo, lying on the wall or on no object,
-    and not on an object painted in that colour (:data:`PAINTED_SHARE`).
-    Volumes are every object classified as a volume.
+    Holds are, in order:
+
+    1. the objects classified as holds of ``hold_color``;
+    2. objects classified as holds of another colour, or cut by SAM next to a
+       hold of step 1 (a hold with two textures or two tones is often cut in
+       two), when most of their pixels (:data:`COLOUR_VOTE`, or
+       :data:`SPLIT_SHARE` next to a hold) are of ``hold_color`` in the
+       colour mask (:func:`climbing.analysis.vision.colour_mask`);
+    3. pieces of the colour mask too small for SAM: between
+       :data:`SMALL_HOLD_MIN` and :data:`SMALL_HOLD_MAX` of the photo,
+       wherever they lie (on the wall, a volume or a hold of another colour:
+       holds are often screwed onto others), except on big objects painted
+       in that colour (:data:`PAINTED_SHARE`: wall panels, ceiling) and
+       except arrow-sized pieces (:data:`ARROW_MAX`) right next to a hold
+       (:data:`ARROW_GAP`), which are start or finish arrows.
+
+    Objects classified as arrows (``marker``) are never holds, nor are
+    arrow-sized objects of steps 1-2 right next to a bigger hold. Volumes are
+    every object classified as a volume.
     """
     by_kind: dict[str, list[int]] = {}
     for i, (kind, hold) in objects.items():
-        key = f"hold:{hold}" if kind == "hold" else kind
-        by_kind.setdefault(key, []).append(i)
-    holds = np.isin(labels, by_kind.get(f"hold:{hold_color}", []))
+        by_kind.setdefault(f"hold:{hold}" if kind == "hold" else kind, []).append(i)
+    markers = np.isin(labels, by_kind.get("marker", []))
     volumes = np.isin(labels, by_kind.get("volume", []))
+    colour = vision.colour_mask(image, hold_color) & ~markers
+    ids = [i for i in objects if objects[i][0] != "marker"]
+    share = _shares(colour, labels, ids)
+    counts = np.bincount(labels.ravel() + 1, minlength=max(objects, default=0) + 2)
+    area = {i: counts[i + 1] / colour.size for i in ids}
 
-    colour = vision.colour_mask(image, hold_color)
-    background = (labels < 0) | np.isin(
-        labels, by_kind.get("wall", []) + by_kind.get("other", [])
+    chosen = set(by_kind.get(f"hold:{hold_color}", []))
+    chosen |= {
+        i
+        for i in ids
+        if objects[i][0] == "hold"
+        and share[i] > COLOUR_VOTE
+        and area[i] <= SMALL_HOLD_MAX * 5
+    }
+    holds = np.isin(labels, list(chosen))
+    near = ndimage.binary_dilation(holds, iterations=2)
+    touching = set(np.unique(labels[near & ~holds]).tolist()) - {-1}
+    chosen |= {
+        i
+        for i in touching & set(ids)
+        if share[i] > SPLIT_SHARE and area[i] <= SMALL_HOLD_MAX * 5
+    }
+    # Arrow-sized objects right next to a bigger hold are arrows, not holds.
+    big = np.isin(labels, [i for i in chosen if area[i] > ARROW_MAX])
+    if big.any():
+        gap = ndimage.distance_transform_edt(~big) / max(colour.shape)
+        small = [i for i in chosen if area[i] <= ARROW_MAX]
+        if small:
+            closest = np.atleast_1d(ndimage.minimum(gap, labels, small))
+            chosen -= {i for i, d in zip(small, closest, strict=True) if d <= ARROW_GAP}
+    holds = np.isin(labels, list(chosen))
+
+    painted = np.isin(
+        labels,
+        [i for i in ids if share[i] > PAINTED_SHARE and area[i] > SMALL_HOLD_MAX],
     )
-    painted = np.zeros_like(colour)
-    for i in by_kind.get("wall", []) + by_kind.get("other", []):
-        on = labels == i
-        if colour[on].mean() > PAINTED_SHARE:
-            painted |= on
-    pieces, n = ndimage.label(colour & background & ~painted)
+    pieces, n = ndimage.label(colour & ~holds & ~painted)
     if n:
-        size = (
-            ndimage.sum_labels(np.ones_like(colour), pieces, range(1, n + 1))
-            / colour.size
-        )
+        index = range(1, n + 1)
+        size = ndimage.sum_labels(np.ones_like(colour), pieces, index) / colour.size
         keep = (size >= SMALL_HOLD_MIN) & (size <= SMALL_HOLD_MAX)
+        if holds.any():
+            gap = ndimage.distance_transform_edt(~holds) / max(colour.shape)
+            closest = ndimage.minimum(gap, pieces, index)
+            keep &= ~((size <= ARROW_MAX) & (np.asarray(closest) <= ARROW_GAP))
         holds |= np.concatenate([[False], keep])[pieces]
     return holds, volumes & ~holds
 

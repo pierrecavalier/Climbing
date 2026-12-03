@@ -64,6 +64,7 @@ LABELS = [
     ("v", "volume", "volume"),
     ("m", "wall", "mur / pan"),
     ("a", "other", "autre (plafond, sol, tapis, bruit...)"),
+    ("f", "marker", "flèche de départ / d'arrivée"),
     ("x", "mixed", "mélange (plusieurs objets)"),
     (" ", "skip", "passer"),
 ]
