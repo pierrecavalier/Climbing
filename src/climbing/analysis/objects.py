@@ -79,6 +79,15 @@ SPLIT_SHARE = 0.3
 #: photo) and at most this far from a hold (share of the photo's long side).
 ARROW_MAX = 400e-6
 ARROW_GAP = 0.03
+#: Small colour-mask pieces longer than this many times their width are seams,
+#: panel edges or shadow lines, not holds.
+PIECE_ELONGATION = 4.0
+#: The black colour mask is only "dark": it also catches shadows and the dark
+#: background. A small black piece is a hold when it is this much darker
+#: (grey level, 0-1) than the ring of pixels around it; shadows fade out.
+BLACK_CONTRAST = 0.2
+#: Width of that ring, in pixels of the shrunk photo.
+RING_WIDTH = 4
 
 
 def object_features(
@@ -371,7 +380,13 @@ def boulder_masks(
        holds are often screwed onto others), except on big objects painted
        in that colour (:data:`PAINTED_SHARE`: wall panels, ceiling) and
        except arrow-sized pieces (:data:`ARROW_MAX`) right next to a hold
-       (:data:`ARROW_GAP`), which are start or finish arrows.
+       (:data:`ARROW_GAP`), which are start or finish arrows; and except
+       pieces that are mostly on ``other`` objects (ceiling, floor, people),
+       touch the photo's border, are long and thin (:data:`PIECE_ELONGATION`:
+       seams, panel edges) or, for black, are not clearly darker than their
+       surroundings (:data:`BLACK_CONTRAST`: shadows).
+
+    Crumbs of holds smaller than :data:`SMALL_HOLD_MIN` are dropped at the end.
 
     Objects classified as arrows (``marker``) are never holds, nor are
     arrow-sized objects of steps 1-2 right next to a bigger hold. Volumes are
@@ -423,12 +438,69 @@ def boulder_masks(
         index = range(1, n + 1)
         size = ndimage.sum_labels(np.ones_like(colour), pieces, index) / colour.size
         keep = (size >= SMALL_HOLD_MIN) & (size <= SMALL_HOLD_MAX)
+        keep &= _piece_shapes_ok(pieces, n)
+        elsewhere = np.isin(labels, by_kind.get("other", []))
+        keep &= ndimage.mean(elsewhere, pieces, index) <= 0.5
+        if hold_color == "noires":
+            keep &= _contrast(image, pieces, n, holds) > BLACK_CONTRAST
         if holds.any():
             gap = ndimage.distance_transform_edt(~holds) / max(colour.shape)
             closest = ndimage.minimum(gap, pieces, index)
             keep &= ~((size <= ARROW_MAX) & (np.asarray(closest) <= ARROW_GAP))
         holds |= np.concatenate([[False], keep])[pieces]
+    # crumbs: bits of a SAM object scattered away from the rest of it
+    parts, n = ndimage.label(holds)
+    if n:
+        size = ndimage.sum_labels(holds, parts, range(1, n + 1)) / holds.size
+        holds &= np.concatenate([[False], size >= SMALL_HOLD_MIN])[parts]
     return holds, volumes & ~holds
+
+
+def _piece_shapes_ok(pieces: np.ndarray, n: int) -> np.ndarray:
+    """For each piece ``1..n`` of a label map: neither touching the photo's
+    border nor longer than :data:`PIECE_ELONGATION` times its width.
+
+    >>> pieces = np.zeros((8, 12), dtype=int)
+    >>> pieces[2:4, 2:4] = 1   # blob
+    >>> pieces[6, 1:11] = 2    # line
+    >>> pieces[0:2, 8:10] = 3  # on the border
+    >>> _piece_shapes_ok(pieces, 3).tolist()
+    [True, False, False]
+    """
+    index = np.arange(1, n + 1)
+    ys, xs = np.indices(pieces.shape, dtype=float)
+    ones = np.ones_like(ys)
+    count = ndimage.sum_labels(ones, pieces, index)
+    my = ndimage.sum_labels(ys, pieces, index) / count
+    mx = ndimage.sum_labels(xs, pieces, index) / count
+    # pixel extent (1/12) keeps one-pixel-wide pieces from dividing by zero
+    vy = ndimage.sum_labels(ys**2, pieces, index) / count - my**2 + 1 / 12
+    vx = ndimage.sum_labels(xs**2, pieces, index) / count - mx**2 + 1 / 12
+    cxy = ndimage.sum_labels(ys * xs, pieces, index) / count - my * mx
+    half_gap = np.sqrt(((vy - vx) / 2) ** 2 + cxy**2)
+    long, short = (vy + vx) / 2 + half_gap, (vy + vx) / 2 - half_gap
+    elongated = np.sqrt(long / np.maximum(short, 1e-6)) > PIECE_ELONGATION
+    border = np.zeros_like(pieces, dtype=bool)
+    border[[0, -1], :] = border[:, [0, -1]] = True
+    on_border = np.zeros(n + 1, dtype=bool)
+    on_border[np.unique(pieces[border])] = True
+    return ~elongated & ~on_border[1:]
+
+
+def _contrast(
+    image: Image.Image, pieces: np.ndarray, n: int, holds: np.ndarray
+) -> np.ndarray:
+    """For each piece ``1..n``: mean grey of the ring around it (one pixel
+    away, :data:`RING_WIDTH` wide, holds left out) minus its own mean grey.
+    """
+    grey = np.asarray(image.convert("L"), dtype=float) / 255
+    index = np.arange(1, n + 1)
+    size = 2 * RING_WIDTH + 1
+    around = ndimage.grey_dilation(pieces, size=(size, size))
+    ring = ~ndimage.binary_dilation(pieces > 0) & ~holds
+    outside = np.atleast_1d(ndimage.mean(grey, np.where(ring, around, 0), index))
+    inside = np.atleast_1d(ndimage.mean(grey, pieces, index))
+    return np.nan_to_num(outside - inside, nan=0.0)
 
 
 def boulder_view(

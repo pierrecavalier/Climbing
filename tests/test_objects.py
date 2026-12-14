@@ -127,6 +127,20 @@ def test_holds_on_volumes_and_split_holds_are_kept():
     assert holds[20, 35] and holds[110, 160]
 
 
+def test_small_pieces_that_are_not_holds_are_dropped():
+    img, labels, found = scene()
+    img.paste((20, 20, 20), (150, 100, 158, 108))  # black hold on the bright wall
+    img.paste((20, 20, 20), (60, 70, 100, 72))  # seam: long and thin
+    img.paste((20, 20, 20), (130, 30, 136, 36))  # on the "other" object 2
+    img.paste((20, 20, 20), (0, 90, 6, 96))  # on the photo's border
+    img.paste((50, 50, 50), (160, 160, 200, 200))  # dark corner...
+    img.paste((30, 30, 30), (170, 170, 176, 176))  # ...with a shadow in it
+    holds, _ = objects.boulder_masks(img, labels, found, "noires")
+    assert holds[104, 154]
+    assert not holds[71, 80] and not holds[33, 133] and not holds[93, 3]
+    assert not holds[173, 173]
+
+
 def test_arrows_classified_as_holds_are_dropped():
     img, labels, found = scene()
     img.paste(RED, (14, 33, 17, 37))  # arrow under the red hold, cut by SAM
