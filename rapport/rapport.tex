@@ -1,0 +1,377 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec} % XeTeX, LuaTeX, Tectonic
+\fi
+\usepackage[french]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage{tikz}
+\usetikzlibrary{positioning,babel}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\cmd}[1]{\texttt{#1}}
+
+\title{Peut-on deviner la cote d'un bloc d'escalade ?\\[0.3em]
+  \large Données Arkose, photos et modèles de prédiction}
+\author{Pierre Cavalier}
+\date{25 décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ce projet cherche à estimer la difficulté d'un bloc d'escalade en salle à
+partir de ce qu'on en sait à l'ouverture : la photo du mur, le style, le
+profil du mur et la salle. Une base locale de 5\,134 blocs a été construite
+à partir de l'application Arkose+, puis plusieurs modèles ont été comparés
+sur les 4\,530 blocs dont la cote est confirmée. La couleur des prises donne
+déjà le niveau ; toute la difficulté est de situer le bloc \emph{à
+l'intérieur} de son niveau. Sur ce point, aucun modèle utilisant la photo n'a
+fait mieux que les styles et le profil du mur, qui eux-mêmes apportent peu.
+\end{abstract}
+
+\tableofcontents
+
+\section{Le problème}
+
+Dans les salles Arkose, chaque bloc est monté avec des prises d'une seule
+couleur, et cette couleur correspond à un niveau. Il y en a six dans les
+données, numérotés de 3 à 8 : jaune, vert, bleu, rouge, noir et violet. Chaque
+niveau est découpé en cinq sous-cotes. On obtient une échelle de 1 (jaune 1)
+à 30 (violet 5) :
+\[
+  \text{cote} = 5 \times (\text{niveau} - 3) + \text{sous-cote}.
+\]
+
+Prédire la cote sur 30 a l'air intéressant, mais un modèle qui voit la couleur
+a déjà presque la réponse. La question utile est plus étroite : entre un rouge
+facile et un rouge dur, est-ce que quelque chose fait la différence avant que
+les gens aient grimpé le bloc ?
+
+L'ouvreur, lui, sait répondre. Sa cote de départ est à 0,245 sous-cote en
+moyenne de la cote confirmée, et tombe juste dans 80\,\% des cas. Il a une
+longueur d'avance, puisque la cote confirmée est le plus souvent la sienne,
+gardée telle quelle.
+
+\section{Organisation du projet}
+
+Le code est un paquet Python, \cmd{climbing}, géré avec \cmd{uv}. Il est séparé
+en trois parties, et les dépendances ne vont que dans un sens :
+
+\begin{description}
+  \item[\cmd{arkose}] parle au serveur d'Arkose+ et décode ce qu'il renvoie ;
+  \item[\cmd{database}] range les données dans SQLite, les met à jour et
+    télécharge les photos ;
+  \item[\cmd{analysis}] contient le découpage des photos, les classifieurs et
+    les modèles de référence.
+\end{description}
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}[
+      box/.style={draw, rounded corners=2pt, align=center, font=\small,
+        minimum height=1cm, text width=2.9cm},
+      node distance=0.9cm and 0.8cm]
+    \node[box] (site) {Arkose+\\(websocket)};
+    \node[box, right=of site] (db) {Base SQLite\\+ photos};
+    \node[box, right=of db] (sam) {Découpage\\(SAM 2.1)};
+    \node[box, right=of sam] (obj) {Tri des objets\\(prise, volume\ldots)};
+    \node[box, below=of db] (free) {Modèle\\sans photo};
+    \node[box, below=of obj] (view) {Vue du bloc\\sans couleur};
+    \node[box, below=of sam] (photo) {Modèles\\avec photo};
+    \draw[->] (site) -- (db);
+    \draw[->] (db) -- (sam);
+    \draw[->] (sam) -- (obj);
+    \draw[->] (obj) -- (view);
+    \draw[->] (view) -- (photo);
+    \draw[->] (db) -- (free);
+    \draw[<->, dashed] (free) -- (photo);
+  \end{tikzpicture}
+  \caption{Le trajet des données. Les deux familles de modèles sont comparées
+    sur les mêmes blocs.}
+  \label{fig:trajet}
+\end{figure}
+
+Chaque étape a sa commande (tableau~\ref{tab:commandes}). Les essais de modèles
+sont dans des notebooks, dans \cmd{examples/}. À chaque envoi sur GitHub, une
+vérification automatique lance le contrôle du style, celui des types, les tests
+(120 à ce jour) et la construction de la documentation.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{ll}
+    \toprule
+    Commande & Rôle \\
+    \midrule
+    \cmd{climbing-pull} & récupère tous les blocs ouverts \\
+    \cmd{climbing-update} & mise à jour hebdomadaire et compte rendu \\
+    \cmd{climbing-photos} & télécharge les photos manquantes \\
+    \cmd{climbing-exclude} & écarte un bloc de l'apprentissage \\
+    \cmd{climbing-segments} & découpe les photos en objets \\
+    \cmd{climbing-label} & page locale pour étiqueter des objets \\
+    \cmd{climbing-objects} & entraîne et applique le tri des objets \\
+    \cmd{climbing-baseline} & scores des modèles sans photo \\
+    \bottomrule
+  \end{tabular}
+  \caption{Les principales commandes.}
+  \label{tab:commandes}
+\end{table}
+
+\section{Les données}
+
+\subsection{Collecte}
+
+Les pages d'Arkose+ ne contiennent pas les données dans leur HTML : elles
+passent par une connexion websocket, avec le protocole DDP de Meteor. Un petit
+client a donc été écrit pour demander la liste des salles, puis les blocs
+ouverts de chacune. Ces échanges ne sont pas documentés et peuvent changer sans
+prévenir.
+
+Un bloc démonté disparaît de la liste. La mise à jour, prévue chaque lundi,
+va alors rechercher sa fiche une dernière fois et fige ses valeurs. Elle
+sauvegarde aussi la base, télécharge les nouvelles photos et signale ce qui
+paraît anormal. Le tableau~\ref{tab:base} résume le contenu de la base après
+la mise à jour du 21 décembre.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{lr}
+    \toprule
+    Salles & 29 \\
+    Secteurs & 678 \\
+    Blocs (dont démontés) & 5\,134 (1\,479) \\
+    Relevés dans le temps & 34\,401 \\
+    Photos différentes & 2\,481 \\
+    Blocs à cote confirmée, utilisables & 4\,530 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Contenu de la base.}
+  \label{tab:base}
+\end{table}
+
+Il y a deux fois moins de photos que de blocs : une même image sert souvent à
+tous les blocs d'un mur. La photo seule ne dit donc pas de quel bloc on parle,
+ce qui a compliqué toute la suite.
+
+Les photos appartiennent à Arkose et les conditions d'utilisation limitent les
+données à un usage personnel. Elles restent hors du dépôt, et les noms des
+ouvreurs sont remplacés par des pseudonymes. Pour la même raison, ce rapport ne
+contient aucune photo.
+
+\subsection{Le profil des murs}
+
+Chaque secteur porte des codes numériques sans explication. Leur sens a été
+retrouvé en croisant trois choses : la répartition des styles par code, des
+photos, et la connaissance des salles. De 1 à 5, les codes vont de la dalle au
+fort dévers. La part des blocs de placement passe de 51\,\% à 4\,\%, pendant que
+celle des blocs portés sur le haut du corps monte de 14\,\% à 61\,\%. Les autres
+codes décrivent une forme (dièdre, arête, toit) et sont remplis de façon
+inégale d'une salle à l'autre. Les codes 6 et 13 restent des hypothèses, et
+le 16 est inconnu.
+
+\section{Du mur au bloc}
+
+\subsection{Découper et trier}
+
+Un premier essai gardait simplement les pixels de la couleur du bloc. Il
+attrapait aussi des panneaux peints, le plafond et les trous de vis. Les photos
+sont maintenant découpées en objets par SAM~2.1, un modèle qui trace des
+contours sans savoir ce qu'il entoure. Deux classifieurs nomment ensuite chaque
+objet : l'un donne son type (prise, volume, mur, flèche, autre), l'autre la
+couleur des prises.
+
+Ils ont été entraînés sur 765 objets. Le fichier d'étiquettes en compte 947,
+dont 182 passés ou inutilisables ; 339 ont été étiquetés à la main et 608 par
+un assistant IA (Claude), en suivant les mêmes conventions de couleur. En
+validation croisée, le type est juste dans 82\,\% des cas et la couleur dans
+87\,\%. Les flèches de départ et d'arrivée sont le point faible : à peine plus
+de la moitié sont reconnues.
+
+\subsection{Le cas des prises noires}
+
+Compter les prises par bloc a fait apparaître un défaut : 27 en moyenne pour les
+blocs noirs, contre 10 à 19 ailleurs. Pour les petites prises que SAM oublie, le
+programme cherche des taches de la bonne couleur, et pour le noir cela revient
+à chercher ce qui est sombre. Les ombres, les joints entre panneaux et le
+plafond étaient donc comptés.
+
+Une tache est maintenant rejetée si elle touche le bord de la photo, si elle est
+très allongée ou si elle se trouve sur le sol ou le plafond. Une tache noire
+doit en plus être nettement plus sombre que le mur qui l'entoure. Sur 74 taches
+triées à l'œil par l'assistant, ce dernier critère garde 16 vraies prises sur 20 et élimine
+35 parasites sur 47. Les blocs noirs sont redescendus à 9 prises en moyenne.
+
+\section{Comment les modèles sont comparés}
+
+Les blocs sont répartis en cinq groupes ; on entraîne sur quatre et on teste sur
+le cinquième, à tour de rôle. Tous les blocs d'un même secteur restent ensemble,
+sinon le modèle pourrait reconnaître un mur déjà vu et paraître meilleur qu'il
+n'est.
+
+Deux mesures sont utilisées :
+\begin{itemize}
+  \item l'\textbf{erreur moyenne}, en sous-cotes ou en cotes sur 30 selon le
+    cas ;
+  \item $\rho$, la \textbf{corrélation de rang} (Spearman) entre la prédiction
+    et la vraie sous-cote, calculée dans chaque niveau puis moyennée. Zéro veut
+    dire aucun lien, 1 un classement parfait.
+\end{itemize}
+
+L'erreur seule est trompeuse. Les sous-cotes 2, 3 et 4 sont les plus fréquentes,
+si bien que répondre toujours 3 ne se trompe déjà que d'environ une sous-cote.
+
+\section{Résultats}
+
+\subsection{Sans photo}
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{lrr}
+    \toprule
+    Méthode & Erreur moyenne & Juste \\
+    \midrule
+    Toujours 3 & 1,006 & 28\,\% \\
+    Moyenne du niveau & 0,994 & 30\,\% \\
+    Styles, mur, niveau et salle & 0,969 & 31\,\% \\
+    Cote de l'ouvreur & 0,245 & 80\,\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Prédiction de la sous-cote sans photo (4\,530 blocs).}
+  \label{tab:sansphoto}
+\end{table}
+
+Les styles et le mur font gagner 0,025 sous-cote par rapport à la moyenne du
+niveau (tableau~\ref{tab:sansphoto}). C'est peu, mais c'est le score à battre
+pour un modèle qui regarde la photo.
+
+Arkose propose aussi une cote automatique pour certains blocs. Sur les 508
+concernés, elle se trompe de 0,40 en moyenne, contre 0,96 pour l'ouvreur. Elle
+semble calculée à partir des réussites des premiers jours, donc après
+l'ouverture : elle ne répond pas à la même question.
+
+\subsection{La cote sur 30, couleur cachée}
+
+Ici, le bloc est redessiné en gris pour que la couleur ne donne plus le niveau.
+L'image passe dans DINOv2, un réseau déjà entraîné et laissé tel quel, qui la
+résume en 768 nombres. Une régression linéaire en tire une cote.
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+        xbar, width=0.72\textwidth, height=6.2cm,
+        xmin=0, xmax=8.5, bar width=10pt,
+        xlabel={Erreur moyenne (cotes sur 30)},
+        symbolic y coords={niveau,styles,bloc,photo,salle},
+        ytick=data,
+        yticklabels={Niveau connu,Bloc sans couleur + styles et mur,%
+          Bloc sans couleur,Photo entière,Salle seule},
+        nodes near coords,
+        nodes near coords style={/pgf/number format/.cd, fixed, fixed zerofill,
+          precision=1, use comma},
+        enlarge y limits=0.15,
+        axis lines*=left]
+      \addplot[fill=black!35, draw=black!60] coordinates
+        {(1.01,niveau) (4.60,styles) (4.90,bloc) (6.52,photo) (7.23,salle)};
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Erreur sur la cote de 1 à 30 (4\,515 blocs). Cinq cotes font un
+    niveau.}
+  \label{fig:trente}
+\end{figure}
+
+Le modèle fait nettement mieux que la salle seule (figure~\ref{fig:trente}),
+mais une partie du gain est artificielle. Les défauts de détection dépendent de
+la couleur, et le modèle s'en sert. Avec les simples masques de couleur, le
+niveau d'un bloc noir se devinait dans 81\,\% des cas. Avec les objets de SAM
+et le nettoyage des prises noires, on tombe à 44\,\%, pour 21\,\% avec la photo
+entière. À l'intérieur d'un niveau, $\rho$ ne vaut que 0,06 : le modèle devine
+grossièrement le niveau, pas la sous-cote.
+
+\subsection{Mesurer les prises}
+
+L'étape suivante consistait à décrire chaque bloc par des mesures explicites :
+nombre de prises, taille, espacement, forme, présence de volumes. Ajoutées au
+modèle sans photo, elles font passer l'erreur de 0,964 à 0,961 et $\rho$ de
+0,236 à 0,242 (3\,394 blocs). À elle seule, aucune mesure ne dépassait 0,08 lors
+d'un premier calcul, avant le nettoyage des prises noires.
+
+\subsection{Entraîner un réseau sur les blocs}
+
+DINOv2 n'a jamais appris à regarder des prises. Dernière tentative : entraîner
+un réseau convolutif, ConvNeXt-T, directement sur les blocs. Il reçoit la photo
+en gris, la carte des prises du bloc et celle des volumes. Le seuil avait été
+fixé avant l'essai : $\rho$ devait atteindre environ 0,30, sinon la piste était
+abandonnée.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{lrr}
+    \toprule
+    Modèle & Erreur moyenne & $\rho$ \\
+    \midrule
+    Moyenne du niveau & 0,996 & 0 \\
+    Sans photo & 0,970 & 0,237 \\
+    Réseau seul, niveau connu & 1,025 & 0,109 \\
+    Sans photo + réseau & 0,969 & 0,243 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Le réseau entraîné sur les blocs (4\,515 blocs). Les secteurs qui
+    partagent une photo sont regroupés, d'où de légers écarts avec le
+    tableau~\ref{tab:sansphoto}.}
+  \label{tab:cnn}
+\end{table}
+
+Le seuil n'est pas atteint (tableau~\ref{tab:cnn}). En rééchantillonnant les
+secteurs, l'intervalle à 95\,\% du gain sur $\rho$ va de $-0{,}002$ à $0{,}012$ : il
+contient zéro. Le réseau finit par retenir ses exemples : son erreur baisse sur
+les blocs d'entraînement et remonte sur les autres.
+
+Pour vérifier que l'entraînement n'était pas en cause, le même réseau a dû
+deviner le niveau, sans qu'on le lui donne. La corrélation atteint 0,83 sur des
+secteurs jamais vus. Il sait donc tirer quelque chose de ces images, même si
+la luminosité des prises, encore visible en gris, l'aide sans doute un peu.
+
+\section{Limites}
+
+\begin{itemize}
+  \item Le réseau convolutif n'a été essayé qu'avec une architecture, un
+    réglage et un entraînement par groupe. Un meilleur réglage gagnerait
+    peut-être un peu.
+  \item La détection des prises n'est pas parfaite. Les plus petites sont
+    perdues, les prises sombres couvertes de magnésie sont tronquées et les
+    pastilles numérotées n'ont pas de catégorie à elles.
+  \item Les scores de détection viennent surtout d'étiquettes posées par un
+    assistant et dépendent donc de son jugement.
+  \item La cote confirmée reste proche de celle de l'ouvreur. Ce n'est pas une
+    mesure indépendante de la difficulté.
+\end{itemize}
+
+\section{Conclusion}
+
+La base de données fonctionne et se met à jour toute seule. Elle suit
+29 salles, garde l'historique des blocs et peut servir à autre chose qu'à
+prédire des cotes.
+
+Pour la prédiction, le résultat est négatif. Trois approches différentes, des
+images résumées par un réseau généraliste, des mesures de prises et un réseau
+entraîné exprès, s'arrêtent au même endroit. L'explication la plus probable est
+qu'une photo de face ne montre pas ce qui sépare un rouge facile d'un rouge dur :
+l'adhérence, la profondeur des prises, l'enchaînement des mouvements.
+
+La suite se trouve plutôt du côté des grimpeurs. Le taux de réussite et son
+évolution pendant les premiers jours sont déjà enregistrés dans la base. Ils
+arrivent après l'ouverture, mais ils mesurent la difficulté bien plus
+directement qu'une image.
+
+\end{document}

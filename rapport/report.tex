@@ -1,0 +1,423 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T1]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec} % XeTeX, LuaTeX, Tectonic
+\fi
+\usepackage[british]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{microtype}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\newcommand{\cmd}[1]{\texttt{#1}}
+
+\title{Can you guess the grade of a boulder?\\[0.3em]
+  \large Arkose data, photos and prediction models}
+\author{Pierre Cavalier}
+\date{25 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This project tries to estimate how hard an indoor boulder is from what is known
+on the day it opens: the photo of the wall, the style, the wall profile and the
+gym. A local database of 5,134 boulders was built from the Arkose+ app, and
+several models were compared on the 4,530 boulders with a confirmed grade. The
+colour of the holds already gives the level, so the hard part is to place a
+boulder \emph{within} its level. There, no model using the photo did better than
+the styles and the wall profile, which do not help much themselves.
+\end{abstract}
+
+\tableofcontents
+
+\section{The problem}
+
+In Arkose gyms, each boulder is set with holds of a single colour, and that
+colour stands for a level. The data contains six of them, numbered 3 to 8, and
+each one is divided into five sub-grades. Put end to end, they make a scale from
+1 to 30 (figure~\ref{fig:scale}):
+\[
+  \text{grade} = 5 \times (\text{level} - 3) + \text{sub-grade}.
+\]
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{grade_scale}
+  \caption{The six levels, their five sub-grades, and the matching grades
+    out of 30.}
+  \label{fig:scale}
+\end{figure}
+
+Predicting the grade out of 30 sounds interesting, but a model that sees the
+colour already has most of the answer. The useful question is narrower: between
+an easy red and a hard red, does anything give the difference away before people
+have climbed them?
+
+The setter can tell. Their opening grade is 0.245 sub-grades away from the
+confirmed one on average, and exactly right 80\,\% of the time. They do have a
+head start, since the confirmed grade is usually their own, left unchanged.
+
+\section{How the project is organised}
+
+The code is a Python package, \cmd{climbing}, managed with \cmd{uv}. It has
+three parts, and dependencies only go one way:
+
+\begin{description}
+  \item[\cmd{arkose}] talks to the Arkose+ server and decodes the replies;
+  \item[\cmd{database}] stores the data in SQLite, keeps it up to date and
+    downloads the photos;
+  \item[\cmd{analysis}] holds the photo segmentation, the classifiers and the
+    reference models.
+\end{description}
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}[
+      box/.style={draw=black!50, fill=black!4, rounded corners=2pt,
+        align=center, font=\small, minimum height=1cm, text width=2.9cm},
+      seen/.style={box, draw=blue!60!black, fill=blue!7},
+      node distance=0.9cm and 0.8cm]
+    \node[box] (site) {Arkose+\\(websocket)};
+    \node[box, right=of site] (db) {SQLite database\\+ photos};
+    \node[seen, right=of db] (sam) {Segmentation\\(SAM 2.1)};
+    \node[seen, right=of sam] (obj) {Sorting objects\\(hold, volume\ldots)};
+    \node[box, below=of db] (free) {Model\\without photo};
+    \node[seen, below=of obj] (view) {Boulder view\\without colour};
+    \node[seen, below=of sam] (photo) {Models\\with photo};
+    \draw[->] (site) -- (db);
+    \draw[->] (db) -- (sam);
+    \draw[->] (sam) -- (obj);
+    \draw[->] (obj) -- (view);
+    \draw[->] (view) -- (photo);
+    \draw[->] (db) -- (free);
+    \draw[<->, dashed] (free) -- (photo);
+  \end{tikzpicture}
+  \caption{The path of the data, with the steps that look at the photo in
+    blue. The dashed arrow is the comparison this report is about.}
+  \label{fig:path}
+\end{figure}
+
+Each step has its own command (table~\ref{tab:commands}). Model experiments live
+in the notebooks of \cmd{examples/}. Every push to GitHub runs the style and type
+checks, the tests (120 so far) and the documentation build.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{ll}
+    \toprule
+    Command & What it does \\
+    \midrule
+    \cmd{climbing-pull} & fetches every open boulder \\
+    \cmd{climbing-update} & weekly update and its report \\
+    \cmd{climbing-photos} & downloads the missing photos \\
+    \cmd{climbing-exclude} & leaves a boulder out of the training data \\
+    \cmd{climbing-segments} & cuts the photos into objects \\
+    \cmd{climbing-label} & local page to label objects \\
+    \cmd{climbing-objects} & trains and applies the object classifiers \\
+    \cmd{climbing-baseline} & scores of the models without photos \\
+    \bottomrule
+  \end{tabular}
+  \caption{The main commands.}
+  \label{tab:commands}
+\end{table}
+
+\section{The data}
+
+\subsection{Collection}
+
+The Arkose+ pages do not carry the data in their HTML. It goes through a
+websocket, using Meteor's DDP protocol, so a small client was written to ask for
+the list of gyms and then for the open boulders of each one. None of this is
+documented and it may change without notice.
+
+A boulder that has been taken down disappears from the list. The update, planned
+every Monday, then looks up its record one last time and freezes its values. It
+also backs up the database, downloads new photos and reports anything odd.
+Table~\ref{tab:database} sums up the database after the update of 21 December.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{lr}
+    \toprule
+    Gyms & 29 \\
+    Sectors & 678 \\
+    Boulders (of which taken down) & 5,134 (1,479) \\
+    Readings over time & 34,401 \\
+    Distinct photos & 2,481 \\
+    Usable boulders with a confirmed grade & 4,530 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Contents of the database.}
+  \label{tab:database}
+\end{table}
+
+There are half as many photos as boulders, because one picture often serves for
+every boulder on a wall. The photo alone does not say which boulder is meant,
+and that made everything after it harder.
+
+Sub-grades are not spread evenly (figure~\ref{fig:subgrades}). From yellow to
+black the middle ones are the most common. Violet is different: sub-grade 5
+hardly exists there.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{sub_grades}
+  \caption{Confirmed sub-grades within each level (4,530 boulders).}
+  \label{fig:subgrades}
+\end{figure}
+
+The photos belong to Arkose, and the terms of use limit the data to personal
+use. They stay out of the repository, and setters' names are replaced by
+pseudonyms. For the same reason this report shows no photo: the walls below are
+drawings.
+
+\subsection{Wall profiles}
+
+Each sector carries numeric codes with no explanation. Their meaning was worked
+out from three things: the styles found on each code, photos, and knowledge of
+the gyms. Codes 1 to 5 go from slab to steep overhang, and the styles follow
+(figure~\ref{fig:walls}): balance gives way to upper-body strength. The other
+codes describe a shape (corner, arête, roof) and are filled in unevenly from one
+gym to the next. Codes 6 and 13 are still guesses, and 16 is unknown.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.92\textwidth]{wall_angles}
+  \caption{Wall codes 1 to 5 seen from the side, and the share of boulders
+    tagged with two of the styles. The angles are only indicative. A sector with
+    several codes counts for each of them.}
+  \label{fig:walls}
+\end{figure}
+
+\section{From the wall to the boulder}
+
+\subsection{Cutting and sorting}
+
+The first attempt simply kept the pixels of the boulder's colour. It also caught
+painted panels, the ceiling and screw holes. Photos are now cut into objects by
+SAM~2.1, a model that draws outlines without knowing what they surround
+(figure~\ref{fig:drawing}). Two classifiers then name each object. One gives its
+kind (hold, volume, wall, arrow, other), the other the colour of the holds.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{wall_drawing}
+  \caption{The three steps, on a made-up wall. In the last one only the red
+    boulder is left, in grey, along with the volume.}
+  \label{fig:drawing}
+\end{figure}
+
+They were trained on 765 objects. The label file has 947, of which 182 were
+skipped or unusable; 339 were labelled by hand and 608 by an AI assistant
+(Claude), following the same colour conventions. In cross-validation the kind is
+right 82\,\% of the time and the colour 87\,\%. Start and finish arrows are the
+weak spot: barely more than half are recognised.
+
+\subsection{The trouble with black holds}
+
+Counting holds per boulder showed something was wrong: 27 on average for black
+boulders, against 10 to 19 elsewhere. To catch the small holds that SAM misses,
+the program looks for patches of the right colour, and for black that means
+looking for anything dark. Shadows, gaps between panels and the ceiling were all
+being counted.
+
+A patch is now rejected if it touches the edge of the photo, if it is very
+elongated, or if it lies on the floor or ceiling. A black patch must also be
+clearly darker than the wall around it. On 74 patches sorted by eye by the
+assistant, this last rule keeps 16 real holds out of 20 and removes 35 false
+ones out of 47. Black boulders came down to 9 holds on average
+(figure~\ref{fig:holds}).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.8\textwidth]{hold_counts}
+  \caption{Holds found per boulder, before and after the clean-up (3,139 and
+    3,394 boulders: photos were still being processed in between).}
+  \label{fig:holds}
+\end{figure}
+
+\section{How the models are compared}
+
+Boulders are split into five groups; a model is trained on four and tested on
+the fifth, in turn. All the boulders of a sector stay together, otherwise the
+model could recognise a wall it has already seen and look better than it is.
+
+Two measures are used:
+\begin{itemize}
+  \item the \textbf{mean error}, in sub-grades or in grades out of 30 depending
+    on the case;
+  \item $\rho$, the \textbf{rank correlation} (Spearman) between the prediction
+    and the true sub-grade, computed within each level and then averaged. Zero
+    means no link, 1 a perfect ranking.
+\end{itemize}
+
+The error alone is misleading. Since the middle sub-grades are the most common,
+always answering 3 is only wrong by about one sub-grade.
+
+\section{Results}
+
+\subsection{Without photos}
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{lrr}
+    \toprule
+    Method & Mean error & Exact \\
+    \midrule
+    Always 3 & 1.006 & 28\,\% \\
+    Mean of the level & 0.994 & 30\,\% \\
+    Styles, wall, level and gym & 0.969 & 31\,\% \\
+    Setter's grade & 0.245 & 80\,\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Predicting the sub-grade without photos (4,530 boulders).}
+  \label{tab:nophoto}
+\end{table}
+
+Styles and wall gain 0.025 sub-grades over the mean of the level
+(table~\ref{tab:nophoto}). That is little, but it is the score a model looking
+at the photo has to beat.
+
+Arkose also suggests an automatic grade for some boulders. On the 508 concerned
+it is off by 0.40 on average, against 0.96 for the setter. It seems to be
+computed from how many people succeed in the first days, so after the opening: it
+does not answer the same question.
+
+\subsection{The grade out of 30, colour hidden}
+
+Here the boulder is redrawn in grey so that the colour no longer gives the level
+away. The picture goes through DINOv2, a network already trained and left as it
+is, which sums it up in 768 numbers. A linear regression turns them into a
+grade.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{grade_errors}
+  \caption{Error on the grade from 1 to 30 (4,515 boulders), with the models
+    that use the photo in blue. Five grades make a level.}
+  \label{fig:thirty}
+\end{figure}
+
+The model does much better than the gym alone (figure~\ref{fig:thirty}), but part
+of the gain is artificial. Detection mistakes depend on the colour, and the model
+makes use of them. With the plain colour masks, the level of a black boulder was
+guessed 81\,\% of the time. With SAM's objects and the black holds cleaned up,
+this falls to 44\,\%, against 21\,\% with the whole photo. Within a level, $\rho$
+is only 0.06: the model gets a rough idea of the level, not of the sub-grade.
+
+\subsection{Measuring the holds}
+
+The next step was to describe each boulder with explicit measurements: number of
+holds, size, spacing, shape, presence of volumes. Added to the model without
+photos, they take the error from 0.964 to 0.961 and $\rho$ from 0.236 to 0.242
+(3,394 boulders). On its own, no measurement went above 0.08 in a first
+calculation, made before the black holds were cleaned up.
+
+\subsection{Training a network on the boulders}
+
+DINOv2 never learned to look at holds. The last attempt was to train a
+convolutional network, ConvNeXt-T, on the boulders themselves. It receives the
+photo in grey, the map of the boulder's holds and the map of the volumes. The bar
+was set before the trial: $\rho$ had to reach about 0.30, or the idea would be
+dropped.
+
+\begin{table}[ht]
+  \centering
+  \begin{tabular}{lrr}
+    \toprule
+    Model & Mean error & $\rho$ \\
+    \midrule
+    Mean of the level & 0.996 & 0 \\
+    Without photo & 0.970 & 0.237 \\
+    Network alone, level known & 1.025 & 0.109 \\
+    Without photo + network & 0.969 & 0.243 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The network trained on the boulders (4,515 boulders). Sectors that
+    share a photo are merged, hence small differences with
+    table~\ref{tab:nophoto}.}
+  \label{tab:cnn}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\textwidth]{network_scores}
+  \caption{Ranking boulders within their level. The bars with the network are
+    in blue.}
+  \label{fig:scores}
+\end{figure}
+
+It does not get there (table~\ref{tab:cnn} and figure~\ref{fig:scores}).
+Resampling the sectors gives a 95\,\% interval of $-0.002$ to $0.012$ for the
+gain in $\rho$, which includes zero. Figure~\ref{fig:training} shows why: the
+network ends up memorising its examples. Its error falls on the boulders it is
+trained on, and rises on the others.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.8\textwidth]{network_training}
+  \caption{Error during training, averaged over the five groups. On sectors it
+    has not seen, the network never does clearly better than a constant answer.}
+  \label{fig:training}
+\end{figure}
+
+To check that the training itself was not to blame, the same network had to guess
+the level without being told. The correlation reaches 0.83 on sectors it has
+never seen. So it can get something out of these pictures, even if the brightness
+of the holds, still visible in grey, probably helps a little.
+
+\section{Limits}
+
+\begin{itemize}
+  \item The convolutional network was tried with one architecture, one setting
+    and one training run per group. Better tuning might gain a little.
+  \item Hold detection is not perfect. The smallest holds are lost, dark holds
+    covered in chalk are cut short, and the numbered tags have no category of
+    their own.
+  \item Detection scores mostly come from labels placed by an assistant, so they
+    depend on its judgement.
+  \item The confirmed grade stays close to the setter's. It is not an
+    independent measure of difficulty.
+\end{itemize}
+
+\section{Conclusion}
+
+The database works and updates itself. It follows 29 gyms, keeps the history of
+the boulders and can be used for other things than predicting grades.
+
+For prediction, the result is negative. Three different approaches (pictures
+summed up by a general network, measured holds, a network trained for the
+purpose) stop at the same place. The most likely reason is that a photo taken
+from the front does not show what separates an easy red from a hard red:
+friction, how deep the holds are, how the moves follow each other.
+
+What comes next is probably on the climbers' side. Arkose records a success rate
+over the first seven days for blue boulders and above, and it falls steadily as
+the setter's opening grade rises (figure~\ref{fig:success}). That grade was given
+before anyone had climbed, so the link is not circular. The rate comes too late
+to predict anything on opening day, but it says far more about difficulty than a
+picture does.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{success}
+  \caption{Success rate over the first seven days, by the sub-grade the setter
+    gave at opening (2,229 boulders that stayed in their level). Line: median;
+    band: middle half of the boulders. Sub-grades with fewer than ten boulders
+    are left out.}
+  \label{fig:success}
+\end{figure}
+
+\end{document}
