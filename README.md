@@ -71,6 +71,8 @@ uv run climbing-objects --train && uv run climbing-objects   # classify them
 - `examples/grade_model_photos_1_to_30.ipynb`: predicts the whole grade (1 to 30)
   from the photos, with the boulder shown without its hold colour, which
   gives the level away.
+- `examples/sub_grade_cnn.ipynb`: trains a convolutional network on the
+  boulders themselves to predict the sub-grade. Needs a GPU (about 40 minutes).
 
 Open them in VS Code (kernel: `.venv`). Outputs are stripped automatically on commit (nbstripout git filter; after a fresh clone run `uv run nbstripout --install` once).
 

@@ -163,6 +163,10 @@ The ``examples/`` folder holds Jupyter notebooks:
   from the photos instead of the sub-grade. The hold colour gives the level
   away, so the boulder is shown without it (:func:`~climbing.analysis.vision.mono_view`),
   and the notebook checks that the level can no longer be read from the views.
+- ``sub_grade_cnn.ipynb`` trains a convolutional network (ConvNeXt-T) on the
+  boulders themselves instead of using fixed vectors, to see what the photo
+  adds to the photo-free sub-grade model. It needs a GPU (about 40 minutes)
+  and the classified objects (``climbing-objects``).
 
 Open them in VS Code and pick the ``.venv`` kernel, or run:
 
@@ -246,6 +250,9 @@ None of these are committed (they are listed in ``.gitignore``):
    * - ``data/models/embeddings/<view>_<model>.npz``
      - ``examples/grade_model_photos*.ipynb``
      - cached photo vectors, one per boulder and view
+   * - ``data/models/cnn/<key>_part<n>.npz``
+     - ``examples/sub_grade_cnn.ipynb``
+     - predictions of the network for each part of the cross-validation
    * - ``data/models/sub_grade_at_opening.joblib``
      - ``examples/grade_model_without_photos.ipynb``
      - trained grade model and its input columns (load with ``joblib.load``)
