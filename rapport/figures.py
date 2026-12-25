@@ -1,4 +1,5 @@
-"""Draw the figures of ``report.tex`` into ``rapport/figures/``.
+"""Draw the figures of ``report.tex`` into ``rapport/figures/``, and their French
+versions, for ``rapport.tex``, into ``rapport/figures/fr/``.
 
 Usage, from the root of the repository::
 
@@ -11,6 +12,7 @@ from random shapes: no Arkose photo is used.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -18,6 +20,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.patches import Polygon, Rectangle
+from matplotlib.text import Text
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(__file__).resolve().parent / "figures"
@@ -31,6 +34,54 @@ LEVELS = {
     6: ("Red", "#ec4647"),
     7: ("Black", "#333333"),
     8: ("Violet", "#6a4ce2"),
+}
+
+FRENCH = {
+    "Yellow": "Jaune",
+    "Green": "Vert",
+    "Blue": "Bleu",
+    "Red": "Rouge",
+    "Black": "Noir",
+    "Violet": "Violet",
+    "1. The photo": "1. La photo",
+    "2. Every object outlined": "2. Les objets découpés",
+    "3. One boulder, without colour": "3. Un bloc, sans couleur",
+    "Slab": "Dalle",
+    "Vertical": "Vertical",
+    "Slight overhang": "Léger dévers",
+    "Overhang": "Dévers",
+    "Steep overhang": "Fort dévers",
+    "Upper body": "Haut du corps",
+    "Balance and feel": "Placement, sensation",
+    "Wall code": "Code du mur",
+    "Boulders with this style": "Blocs portant ce style",
+    "Share of the level": "Part du niveau",
+    "Sub-grade": "Sous-cote",
+    "Before the clean-up": "Avant le nettoyage",
+    "After": "Après",
+    "Holds found per boulder (mean)": "Prises trouvées par bloc (moyenne)",
+    "Gym only": "Salle seule",
+    "Whole photo": "Photo entière",
+    "Boulder without colour": "Bloc sans couleur",
+    "Same, with styles and wall": "Idem, avec styles et mur",
+    "Level known": "Niveau connu",
+    "Mean error, in grades out of 30": "Erreur moyenne, en cotes sur 30",
+    "Always the mean": "Toujours la moyenne",
+    "Sectors kept aside": "Secteurs mis de côté",
+    "Training boulders": "Blocs d'entraînement",
+    "Passes over the training boulders": "Passages sur les blocs d'entraînement",
+    "Squared error": "Erreur au carré",
+    "Network, level known": "Réseau, niveau connu",
+    "Without photo": "Sans photo",
+    "Without photo + network": "Sans photo + réseau",
+    "Target set beforehand: 0.30": "Seuil fixé avant l'essai : 0,30",
+    "Rank correlation with the true sub-grade": (
+        "Corrélation de rang avec la vraie sous-cote"
+    ),
+    "Success, first 7 days": "Réussite à 7 jours",
+    "Sub-grade given by the setter at opening": (
+        "Sous-cote donnée par l'ouvreur à l'ouverture"
+    ),
 }
 
 plt.rcParams.update(
@@ -55,11 +106,39 @@ plt.rcParams.update(
 )
 
 
+def french(text):
+    if text in FRENCH:
+        return FRENCH[text]
+    if text in FRENCH.values():
+        return text  # an axis shared by several charts is seen several times
+    text = re.sub(r"(\d)\.(\d)", r"\1,\2", text)
+    text = re.sub(r"(\d)%", "\\1\N{NO-BREAK SPACE}%", text).replace(" to ", " à ")
+    if re.search("[A-Za-z]{2}", text):
+        raise KeyError(f"no French for {text!r}")
+    return text
+
+
+def translate(fig):
+    fig.canvas.draw()  # writes the labels of the ticks
+    for ax in fig.axes:
+        limits = ax.axis()
+        for axis in (ax.xaxis, ax.yaxis):
+            labels = [french(label.get_text()) for label in axis.get_ticklabels()]
+            if any(labels):  # hidden on all but one of the charts sharing an axis
+                axis.set_ticks(axis.get_ticklocs(), labels)
+        ax.axis(limits)
+    for text in fig.findobj(Text):
+        text.set_text(french(text.get_text()))
+
+
 def save(fig, name):
-    # no date in the file: the same data gives the same bytes
-    fig.savefig(
-        OUT / f"{name}.pdf", bbox_inches="tight", metadata={"CreationDate": None}
-    )
+    for folder in (OUT, OUT / "fr"):
+        if folder != OUT:
+            translate(fig)
+        # no date in the file: the same data gives the same bytes
+        fig.savefig(
+            folder / f"{name}.pdf", bbox_inches="tight", metadata={"CreationDate": None}
+        )
     plt.close(fig)
 
 
@@ -344,7 +423,7 @@ def success(df):
 
 
 def main():
-    OUT.mkdir(exist_ok=True)
+    (OUT / "fr").mkdir(parents=True, exist_ok=True)
     path = (ROOT / "data" / "climbing.db").as_posix()
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     boulders = pd.read_sql("SELECT * FROM boulders_full", conn)

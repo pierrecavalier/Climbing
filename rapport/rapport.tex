@@ -12,13 +12,14 @@
 \usepackage[margin=2.5cm]{geometry}
 \usepackage{amsmath}
 \usepackage{booktabs}
+\usepackage{graphicx}
 \usepackage{microtype}
 \usepackage{tikz}
 \usetikzlibrary{positioning,babel}
-\usepackage{pgfplots}
-\pgfplotsset{compat=1.16}
+\usepackage[font=small,labelfont=bf]{caption}
 \usepackage[hidelinks]{hyperref}
 
+\graphicspath{{figures/fr/}}
 \newcommand{\cmd}[1]{\texttt{#1}}
 
 \title{Peut-on deviner la cote d'un bloc d'escalade ?\\[0.3em]
@@ -48,10 +49,18 @@ Dans les salles Arkose, chaque bloc est monté avec des prises d'une seule
 couleur, et cette couleur correspond à un niveau. Il y en a six dans les
 données, numérotés de 3 à 8 : jaune, vert, bleu, rouge, noir et violet. Chaque
 niveau est découpé en cinq sous-cotes. On obtient une échelle de 1 (jaune 1)
-à 30 (violet 5) :
+à 30 (violet 5, figure~\ref{fig:echelle}) :
 \[
   \text{cote} = 5 \times (\text{niveau} - 3) + \text{sous-cote}.
 \]
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{grade_scale}
+  \caption{Les six niveaux, leurs cinq sous-cotes et les cotes sur 30
+    correspondantes.}
+  \label{fig:echelle}
+\end{figure}
 
 Prédire la cote sur 30 a l'air intéressant, mais un modèle qui voit la couleur
 a déjà presque la réponse. La question utile est plus étroite : entre un rouge
@@ -79,16 +88,17 @@ en trois parties, et les dépendances ne vont que dans un sens :
 \begin{figure}[ht]
   \centering
   \begin{tikzpicture}[
-      box/.style={draw, rounded corners=2pt, align=center, font=\small,
-        minimum height=1cm, text width=2.9cm},
+      box/.style={draw=black!50, fill=black!4, rounded corners=2pt,
+        align=center, font=\small, minimum height=1cm, text width=2.9cm},
+      photo/.style={box, draw=blue!60!black, fill=blue!7},
       node distance=0.9cm and 0.8cm]
     \node[box] (site) {Arkose+\\(websocket)};
     \node[box, right=of site] (db) {Base SQLite\\+ photos};
-    \node[box, right=of db] (sam) {Découpage\\(SAM 2.1)};
-    \node[box, right=of sam] (obj) {Tri des objets\\(prise, volume\ldots)};
+    \node[photo, right=of db] (sam) {Découpage\\(SAM 2.1)};
+    \node[photo, right=of sam] (obj) {Tri des objets\\(prise, volume\ldots)};
     \node[box, below=of db] (free) {Modèle\\sans photo};
-    \node[box, below=of obj] (view) {Vue du bloc\\sans couleur};
-    \node[box, below=of sam] (photo) {Modèles\\avec photo};
+    \node[photo, below=of obj] (view) {Vue du bloc\\sans couleur};
+    \node[photo, below=of sam] (photo) {Modèles\\avec photo};
     \draw[->] (site) -- (db);
     \draw[->] (db) -- (sam);
     \draw[->] (sam) -- (obj);
@@ -97,8 +107,8 @@ en trois parties, et les dépendances ne vont que dans un sens :
     \draw[->] (db) -- (free);
     \draw[<->, dashed] (free) -- (photo);
   \end{tikzpicture}
-  \caption{Le trajet des données. Les deux familles de modèles sont comparées
-    sur les mêmes blocs.}
+  \caption{Le trajet des données, avec en bleu les étapes qui regardent la photo.
+    La flèche en pointillés est la comparaison qui fait l'objet de ce rapport.}
   \label{fig:trajet}
 \end{figure}
 
@@ -163,21 +173,41 @@ Il y a deux fois moins de photos que de blocs : une même image sert souvent à
 tous les blocs d'un mur. La photo seule ne dit donc pas de quel bloc on parle,
 ce qui a compliqué toute la suite.
 
+Les sous-cotes ne sont pas réparties également (figure~\ref{fig:souscotes}). Du
+jaune au noir, celles du milieu sont les plus fréquentes. Le violet fait
+exception : la sous-cote 5 n'y existe presque pas.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{sub_grades}
+  \caption{Sous-cotes confirmées dans chaque niveau (4\,530 blocs).}
+  \label{fig:souscotes}
+\end{figure}
+
 Les photos appartiennent à Arkose et les conditions d'utilisation limitent les
 données à un usage personnel. Elles restent hors du dépôt, et les noms des
 ouvreurs sont remplacés par des pseudonymes. Pour la même raison, ce rapport ne
-contient aucune photo.
+contient aucune photo : les murs qui suivent sont des dessins.
 
 \subsection{Le profil des murs}
 
 Chaque secteur porte des codes numériques sans explication. Leur sens a été
 retrouvé en croisant trois choses : la répartition des styles par code, des
 photos, et la connaissance des salles. De 1 à 5, les codes vont de la dalle au
-fort dévers. La part des blocs de placement passe de 51\,\% à 4\,\%, pendant que
-celle des blocs portés sur le haut du corps monte de 14\,\% à 61\,\%. Les autres
+fort dévers, et les styles suivent (figure~\ref{fig:murs}) : le placement cède la
+place au haut du corps. Les autres
 codes décrivent une forme (dièdre, arête, toit) et sont remplis de façon
 inégale d'une salle à l'autre. Les codes 6 et 13 restent des hypothèses, et
 le 16 est inconnu.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.92\textwidth]{wall_angles}
+  \caption{Les codes 1 à 5 vus de côté, et la part des blocs qui portent deux des
+    styles. Les angles sont indicatifs. Un secteur qui a plusieurs codes compte
+    pour chacun d'eux.}
+  \label{fig:murs}
+\end{figure}
 
 \section{Du mur au bloc}
 
@@ -186,9 +216,17 @@ le 16 est inconnu.
 Un premier essai gardait simplement les pixels de la couleur du bloc. Il
 attrapait aussi des panneaux peints, le plafond et les trous de vis. Les photos
 sont maintenant découpées en objets par SAM~2.1, un modèle qui trace des
-contours sans savoir ce qu'il entoure. Deux classifieurs nomment ensuite chaque
+contours sans savoir ce qu'il entoure (figure~\ref{fig:dessin}). Deux classifieurs nomment ensuite chaque
 objet : l'un donne son type (prise, volume, mur, flèche, autre), l'autre la
 couleur des prises.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{wall_drawing}
+  \caption{Les trois étapes, sur un mur inventé. À la fin, il ne reste que le
+    bloc rouge, en gris, et le volume.}
+  \label{fig:dessin}
+\end{figure}
 
 Ils ont été entraînés sur 765 objets. Le fichier d'étiquettes en compte 947,
 dont 182 passés ou inutilisables ; 339 ont été étiquetés à la main et 608 par
@@ -209,7 +247,17 @@ Une tache est maintenant rejetée si elle touche le bord de la photo, si elle es
 très allongée ou si elle se trouve sur le sol ou le plafond. Une tache noire
 doit en plus être nettement plus sombre que le mur qui l'entoure. Sur 74 taches
 triées à l'œil par l'assistant, ce dernier critère garde 16 vraies prises sur 20 et élimine
-35 parasites sur 47. Les blocs noirs sont redescendus à 9 prises en moyenne.
+35 parasites sur 47. Les blocs noirs sont redescendus à 9 prises en moyenne
+(figure~\ref{fig:prises}).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.8\textwidth]{hold_counts}
+  \caption{Prises trouvées par bloc, avant et après le nettoyage (3\,139 et
+    3\,394 blocs : des photos étaient encore en cours de traitement entre les
+    deux).}
+  \label{fig:prises}
+\end{figure}
 
 \section{Comment les modèles sont comparés}
 
@@ -267,26 +315,9 @@ résume en 768 nombres. Une régression linéaire en tire une cote.
 
 \begin{figure}[ht]
   \centering
-  \begin{tikzpicture}
-    \begin{axis}[
-        xbar, width=0.72\textwidth, height=6.2cm,
-        xmin=0, xmax=8.5, bar width=10pt,
-        xlabel={Erreur moyenne (cotes sur 30)},
-        symbolic y coords={niveau,styles,bloc,photo,salle},
-        ytick=data,
-        yticklabels={Niveau connu,Bloc sans couleur + styles et mur,%
-          Bloc sans couleur,Photo entière,Salle seule},
-        nodes near coords,
-        nodes near coords style={/pgf/number format/.cd, fixed, fixed zerofill,
-          precision=1, use comma},
-        enlarge y limits=0.15,
-        axis lines*=left]
-      \addplot[fill=black!35, draw=black!60] coordinates
-        {(1.01,niveau) (4.60,styles) (4.90,bloc) (6.52,photo) (7.23,salle)};
-    \end{axis}
-  \end{tikzpicture}
-  \caption{Erreur sur la cote de 1 à 30 (4\,515 blocs). Cinq cotes font un
-    niveau.}
+  \includegraphics[width=0.85\textwidth]{grade_errors}
+  \caption{Erreur sur la cote de 1 à 30 (4\,515 blocs), avec en bleu les modèles
+    qui utilisent la photo. Cinq cotes font un niveau.}
   \label{fig:trente}
 \end{figure}
 
@@ -332,10 +363,28 @@ abandonnée.
   \label{tab:cnn}
 \end{table}
 
-Le seuil n'est pas atteint (tableau~\ref{tab:cnn}). En rééchantillonnant les
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.74\textwidth]{network_scores}
+  \caption{Classement des blocs dans leur niveau. Les barres avec le réseau sont
+    en bleu.}
+  \label{fig:scores}
+\end{figure}
+
+Le seuil n'est pas atteint (tableau~\ref{tab:cnn} et figure~\ref{fig:scores}). En rééchantillonnant les
 secteurs, l'intervalle à 95\,\% du gain sur $\rho$ va de $-0{,}002$ à $0{,}012$ : il
-contient zéro. Le réseau finit par retenir ses exemples : son erreur baisse sur
-les blocs d'entraînement et remonte sur les autres.
+contient zéro. La figure~\ref{fig:entrainement} montre pourquoi : le réseau finit
+par retenir ses exemples. Son erreur baisse sur les blocs d'entraînement et
+remonte sur les autres.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.68\textwidth]{network_training}
+  \caption{Erreur pendant l'entraînement, en moyenne sur les cinq groupes. Sur
+    des secteurs qu'il n'a pas vus, le réseau ne fait jamais nettement mieux
+    qu'une réponse constante.}
+  \label{fig:entrainement}
+\end{figure}
 
 Pour vérifier que l'entraînement n'était pas en cause, le même réseau a dû
 deviner le niveau, sans qu'on le lui donne. La corrélation atteint 0,83 sur des
@@ -369,9 +418,22 @@ entraîné exprès, s'arrêtent au même endroit. L'explication la plus probable
 qu'une photo de face ne montre pas ce qui sépare un rouge facile d'un rouge dur :
 l'adhérence, la profondeur des prises, l'enchaînement des mouvements.
 
-La suite se trouve plutôt du côté des grimpeurs. Le taux de réussite et son
-évolution pendant les premiers jours sont déjà enregistrés dans la base. Ils
-arrivent après l'ouverture, mais ils mesurent la difficulté bien plus
-directement qu'une image.
+La suite se trouve plutôt du côté des grimpeurs. Pour les blocs bleus et
+au-dessus, Arkose enregistre un taux de réussite sur les sept premiers jours, et
+ce taux baisse régulièrement quand la cote donnée par l'ouvreur monte
+(figure~\ref{fig:reussite}). Cette cote a été donnée avant que quelqu'un ait
+grimpé : le lien n'est donc pas circulaire. Le taux arrive trop tard pour prédire
+quoi que ce soit le jour de l'ouverture, mais il en dit bien plus sur la
+difficulté qu'une image.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{success}
+  \caption{Taux de réussite sur les sept premiers jours, selon la sous-cote donnée
+    par l'ouvreur à l'ouverture (2\,229 blocs restés dans leur niveau). Ligne :
+    médiane ; bande : la moitié centrale des blocs. Les sous-cotes de moins de dix
+    blocs sont omises.}
+  \label{fig:reussite}
+\end{figure}
 
 \end{document}
